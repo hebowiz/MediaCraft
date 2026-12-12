@@ -16,7 +16,7 @@ the license texts.
 | FFmpeg and codec libraries bundled by PyAV | Native media libraries in the PyAV wheel | GPL-compatible build; exact terms depend on the enabled libraries | `LICENSES/GPL-3.0.txt`; build sources: <https://github.com/PyAV-Org/pyav-ffmpeg> and <https://github.com/FFmpeg/FFmpeg> |
 | python-mpv 1.0.8 | Python interface to libmpv | GPL-2.0-or-later or LGPL-2.1-or-later | `LICENSES/python-mpv-GPL.txt` and `LICENSES/python-mpv-LGPL.txt`; <https://github.com/jaseg/python-mpv> |
 | mpv / libmpv and its statically linked dependencies | Playback engine | GPL-3.0-or-later for the selected shinchiro build | `LICENSES/GPL-3.0.txt`; <https://github.com/mpv-player/mpv> |
-| shinchiro mpv-winbuild-cmake release 20260610 | Windows libmpv build | Individual component licenses; selected FFmpeg build enables GPL and version 3 | Build record: `vendor/mpv/BUILD.txt`; corresponding build scripts and sources: <https://github.com/shinchiro/mpv-winbuild-cmake/tree/20260610> |
+| shinchiro mpv-winbuild-cmake release 20261210 | Windows libmpv build | Individual component licenses; selected FFmpeg build enables GPL and version 3 | Build record: `vendor/mpv/BUILD.txt`; corresponding build scripts and sources: <https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210> |
 | PyInstaller 6.21.0 bootloader | Windows executable bootstrap | GPL-2.0-or-later with the PyInstaller bootloader exception | `LICENSES/PyInstaller.txt`; <https://github.com/pyinstaller/pyinstaller/tree/v6.21.0> |
 
 MediaCraft dynamically loads the separately distributed Qt and libmpv DLLs. Recipients

@@ -193,11 +193,11 @@ Pythonを必要としないone-folder形式のアプリが
 自動実行されます。リリース時の主要依存バージョンは`requirements-lock.txt`で固定されます。
 
 ```powershell
-git tag v0.6.1
-git push origin v0.6.1
+git tag v0.6.2
+git push origin v0.6.2
 ```
 
-プレリリースタグは`v0.6.1-rc.1`のように指定します。GitHubの「Actions」→
+プレリリースタグは`v0.6.2-rc.1`のように指定します。GitHubの「Actions」→
 「Windows Release」→「Run workflow」から手動実行することもできます。既存Releaseに
 対して再実行した場合は、ZIPとSHA-256ファイルを新しいビルドで置き換えます。
 

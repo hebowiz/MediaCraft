@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 
-RELEASE_TAG = "20260610"
+RELEASE_TAG = "20261210"
 RELEASE_API = (
     "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/tags/"
     f"{RELEASE_TAG}"
