@@ -364,7 +364,7 @@ class MainWindow(QMainWindow):
         )
         self._add_paths(paths, play_first=play_first, replace=replace)
 
-    def _load_file(self, path: str) -> None:
+    def _load_file(self, path: str, *, autoplay: bool = True) -> None:
         if not self._player_initialized:
             self._show_error("再生エンジンが利用できないため、ファイルを開けません。")
             return
@@ -372,12 +372,12 @@ class MainWindow(QMainWindow):
         requested_index = self._playlist_controller.index_for_path(path)
         self.statusBar().showMessage(f"開いています… {Path(path).name}")
         self.statusBar().repaint()
-        if self._controller.load_file(path):
+        if self._controller.load_file(path, autoplay=autoplay):
             media_path = Path(path)
             self._settings.set_last_directory(str(media_path.parent))
             self.setWindowTitle(f"{media_path.name} - MediaCraft")
             self.statusBar().showMessage(str(media_path), 5000)
-        elif requested_index + 1 < len(self._playlist_controller.entries):
+        elif autoplay and requested_index + 1 < len(self._playlist_controller.entries):
             QTimer.singleShot(
                 0,
                 lambda index=requested_index + 1: self._playlist_controller.request_play(index),
@@ -694,9 +694,9 @@ class MainWindow(QMainWindow):
         if self._playlist_controller.play_next(automatic=True):
             return
         if self._playlist_controller.entries:
-            self._playlist_controller.request_play(0)
-            self._controller.stop()
-            self.statusBar().showMessage("プレイリストの再生が終了しました。", 3000)
+            self._load_file(str(self._playlist_controller.entries[0].path), autoplay=False)
+            if self._controller.state is PlaybackState.STOPPED:
+                self.statusBar().showMessage("プレイリストの再生が終了しました。", 3000)
 
     def _sync_playback_icon(self, state: PlaybackState) -> None:
         self.control_bar.set_playing(state is PlaybackState.PLAYING)
@@ -715,8 +715,7 @@ class MainWindow(QMainWindow):
             action.setEnabled(enabled)
 
     def _on_current_playlist_item_removed(self, replacement_path: str) -> None:
-        self._load_file(replacement_path)
-        self._controller.stop()
+        self._load_file(replacement_path, autoplay=False)
 
     def _reset_media_view(self) -> None:
         if not self._controller.clear_media():

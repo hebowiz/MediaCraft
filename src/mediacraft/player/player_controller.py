@@ -91,7 +91,7 @@ class PlayerController(QObject):
         self._timer.start()
         return True
 
-    def load_file(self, path: str | Path) -> bool:
+    def load_file(self, path: str | Path, *, autoplay: bool = True) -> bool:
         media_path = Path(path).expanduser().resolve()
         if not media_path.is_file():
             self._fail(f"ファイルが見つかりません: {media_path}")
@@ -102,7 +102,7 @@ class PlayerController(QObject):
 
         self._set_state(PlaybackState.LOADING)
         try:
-            self._backend.load(media_path)
+            self._backend.load(media_path, autoplay=autoplay)
         except BackendError as exc:
             self._fail(str(exc))
             return False
@@ -114,8 +114,8 @@ class PlayerController(QObject):
         self._frame_inspection = False
         self._end_reported = False
         self.file_changed.emit(str(media_path))
-        self._set_state(PlaybackState.PLAYING)
-        self.playback_changed.emit(True)
+        self._set_state(PlaybackState.PLAYING if autoplay else PlaybackState.STOPPED)
+        self.playback_changed.emit(autoplay)
         return True
 
     def toggle_play_pause(self) -> None:
@@ -321,7 +321,7 @@ class PlayerController(QObject):
             frame_number = max(0, round(position * frame_rate))
         self._frame_number = frame_number if frame_number is not None else -1
         self.frame_metrics_changed.emit(frame_number if frame_number is not None else -1, frame_rate)
-        if ended:
+        if ended and self._state is not PlaybackState.STOPPED:
             if not self._end_reported:
                 self._end_reported = True
                 self._frame_inspection = False

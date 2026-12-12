@@ -5,6 +5,7 @@ from threading import Event
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
+from mediacraft.media.av_loader import load_av
 from mediacraft.thumbnail.thumbnail_cache import ThumbnailCache
 from mediacraft.media.avi_info import is_amv4
 
@@ -58,8 +59,8 @@ class ThumbnailTask(QRunnable):
         return True
 
     def run(self) -> None:
-        import av
-        from av.error import FFmpegError
+        av = load_av()
+        FFmpegError = av.error.FFmpegError
 
         if self._stop_if_cancelled():
             return
@@ -131,8 +132,8 @@ class ThumbnailPreloadTask(QRunnable):
         self._cancelled.set()
 
     def run(self) -> None:
-        import av
-        from av.error import FFmpegError
+        av = load_av()
+        FFmpegError = av.error.FFmpegError
 
         try:
             with av.open(self.path) as container:

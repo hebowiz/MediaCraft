@@ -1,4 +1,5 @@
 from pathlib import Path
+import pytest
 
 from mediacraft.player.mpv_backend import MpvBackend
 
@@ -24,3 +25,21 @@ def test_screenshot_command_uses_extension_and_video_only_mode() -> None:
         ("screenshot-to-file", str(output), "video"),
         ("screenshot-to-file", "with-subs.jpg", "subtitles"),
     ]
+
+
+@pytest.mark.parametrize("autoplay", [True, False])
+def test_load_sets_playback_intent_before_asynchronous_open(autoplay):
+    class LoadingPlayer(CommandRecorder):
+        def command(self, *args):
+            if not autoplay:
+                assert self.pause is True
+            assert args[0] == "loadfile", "seek is unavailable until loading finishes"
+            self.pause = True  # The previous file can still report EOF.
+            super().command(*args)
+
+    backend = MpvBackend()
+    player = LoadingPlayer()
+    backend._player = player
+    backend.load(Path("first.mp4"), autoplay=autoplay)
+    assert player.pause is not autoplay
+    assert player.commands == [("loadfile", "first.mp4", "replace")]

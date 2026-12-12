@@ -25,11 +25,11 @@ class FakeBackend(PlayerBackend):
     def initialize(self, window_id: int) -> None:
         self.initialized = window_id >= 0
 
-    def load(self, path: Path) -> None:
+    def load(self, path: Path, *, autoplay: bool = True) -> None:
         if path in self.fail_load_paths:
             raise BackendError("テスト用の読み込みエラー")
         self.loaded_path = path
-        self.paused = False
+        self.paused = not autoplay
         self.ended = False
         self.current_position = 0.0
 

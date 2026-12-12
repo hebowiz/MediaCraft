@@ -5,6 +5,7 @@ from threading import Event
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
+from mediacraft.media.av_loader import load_av
 from mediacraft.media.codec_names import display_codec_name
 from mediacraft.thumbnail.thumbnail_provider import frame_to_image
 
@@ -81,7 +82,7 @@ def _positive_int(value: object) -> int | None:
 
 
 def _duration_seconds(container: object, audio_stream: object | None) -> float:
-    import av
+    av = load_av()
 
     duration = getattr(container, "duration", None)
     if duration is not None:
@@ -105,7 +106,7 @@ def _duration_seconds(container: object, audio_stream: object | None) -> float:
 
 
 def read_audio_metadata(path: str | Path) -> AudioMetadata:
-    import av
+    av = load_av()
 
     media_path = Path(path)
     with av.open(str(media_path)) as container:
@@ -175,7 +176,7 @@ class AudioMetadataTask(QRunnable):
         self._cancelled.set()
 
     def run(self) -> None:
-        from av.error import FFmpegError
+        FFmpegError = load_av().error.FFmpegError
 
         metadata = AudioMetadata()
         try:

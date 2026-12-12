@@ -1,5 +1,6 @@
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
+from mediacraft.media.av_loader import load_av
 from mediacraft.media.avi_info import inspect_avi
 
 
@@ -15,8 +16,8 @@ class DurationProbeTask(QRunnable):
         self.signals = DurationProbeSignals()
 
     def run(self) -> None:
-        import av
-        from av.error import FFmpegError
+        av = load_av()
+        FFmpegError = av.error.FFmpegError
 
         duration = 0.0
         try:

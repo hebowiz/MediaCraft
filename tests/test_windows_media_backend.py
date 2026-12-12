@@ -110,6 +110,19 @@ def test_windows_media_backend_replaces_url_on_consecutive_loads(
     assert player.controls.calls.count(("stop()", ())) == 1
 
 
+def test_windows_media_backend_loads_without_starting_playback(tmp_path, monkeypatch):
+    player = FakeAxPlayer()
+    backend = WindowsMediaBackend(lambda: player)
+    monkeypatch.setattr("mediacraft.player.windows_media_backend.inspect_avi", lambda _path: None)
+    backend.initialize(123)
+    path = tmp_path / "first.avi"
+    backend.load(path, autoplay=False)
+    assert player.properties["URL"] == str(path)
+    assert player.properties["autoStart"] is False
+    assert not player.controls.calls
+    assert backend.is_paused()
+
+
 def test_windows_media_backend_enforces_ab_loop() -> None:
     player = FakeAxPlayer()
     backend = WindowsMediaBackend(lambda: player)

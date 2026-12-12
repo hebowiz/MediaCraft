@@ -46,6 +46,31 @@ def test_volume_speed_and_mute_are_clamped(qtbot) -> None:
     assert backend.muted is True
 
 
+def test_load_without_autoplay_stays_stopped_despite_stale_eof(qtbot, tmp_path):
+    from conftest import FakeBackend
+
+    backend = FakeBackend()
+    controller = PlayerController(backend)
+    path = tmp_path / "first.mp4"
+    path.touch()
+    controller.initialize(123)
+    ended, playing = [], []
+    controller.media_ended.connect(ended.append)
+    controller.playback_changed.connect(playing.append)
+    assert controller.load_file(path, autoplay=False)
+    assert controller.state is PlaybackState.STOPPED and backend.paused
+    backend.ended = True
+    controller.refresh()
+    assert controller.state is PlaybackState.STOPPED
+    assert not ended and playing == [False]
+    controller.toggle_play_pause()
+    assert controller.state is PlaybackState.PLAYING and not backend.paused
+    backend.ended = True
+    controller.refresh()
+    assert ended == [str(path.resolve())]
+    controller.shutdown()
+
+
 def test_missing_file_emits_error(qtbot, tmp_path) -> None:
     from conftest import FakeBackend
 

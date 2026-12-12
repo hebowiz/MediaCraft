@@ -16,8 +16,8 @@ class PlayerBackend(ABC):
         """Initialize the backend and bind video output to a native window."""
 
     @abstractmethod
-    def load(self, path: Path) -> None:
-        pass
+    def load(self, path: Path, *, autoplay: bool = True) -> None:
+        """Open a file at its start, optionally leaving playback stopped."""
 
     @abstractmethod
     def play(self) -> None:

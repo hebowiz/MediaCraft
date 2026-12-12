@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 
 from mediacraft.media.audio_metadata import AudioMetadata
 from mediacraft.player.playback_state import PlaybackState
+from mediacraft.player.player_backend import BackendError
 from mediacraft.playlist.playlist_controller import RepeatMode
 from mediacraft.ui.main_window import MainWindow
 
@@ -186,6 +187,12 @@ def test_shell_append_while_stopped_plays_first_incoming_file(
         path.touch()
     window._add_paths([str(path) for path in existing], play_first=True)
     if stop_at_end:
+        # Native loadfile is asynchronous: seeking immediately after a load
+        # can fail while the next file is still being opened.
+        def stop_before_file_ready():
+            raise BackendError("seek failed: file is still loading")
+
+        monkeypatch.setattr(backend, "stop", stop_before_file_ready)
         window._play_next()
         backend.ended = True
         window._controller.refresh()

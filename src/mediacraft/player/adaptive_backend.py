@@ -24,7 +24,7 @@ class AdaptiveBackend(PlayerBackend):
     def initialize(self, window_id: int) -> None:
         self._window_id = window_id
 
-    def load(self, path: Path) -> None:
+    def load(self, path: Path, *, autoplay: bool = True) -> None:
         next_backend: PlayerBackend
         if is_amv4(path):
             next_backend = self._windows_media
@@ -39,7 +39,7 @@ class AdaptiveBackend(PlayerBackend):
         self._active.set_volume(self._volume)
         self._active.set_mute(self._muted)
         self._active.set_speed(self._speed)
-        self._active.load(path)
+        self._active.load(path, autoplay=autoplay)
 
     def play(self) -> None:
         self._active.play()

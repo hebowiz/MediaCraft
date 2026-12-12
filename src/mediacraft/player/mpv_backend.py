@@ -48,11 +48,14 @@ class MpvBackend(PlayerBackend):
         except Exception as exc:
             raise BackendError(f"libmpvの初期化に失敗しました: {exc}") from exc
 
-    def load(self, path: Path) -> None:
+    def load(self, path: Path, *, autoplay: bool = True) -> None:
         player = self._require_player()
         try:
+            if not autoplay:
+                player.pause = True
             player.command("loadfile", str(path), "replace")
-            player.pause = False
+            # mpv may set pause at EOF while replacing the previous file.
+            player.pause = not autoplay
         except Exception as exc:
             raise BackendError(f"動画を読み込めませんでした: {exc}") from exc
 

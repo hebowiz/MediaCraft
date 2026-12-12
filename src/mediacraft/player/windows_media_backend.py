@@ -59,7 +59,7 @@ class WindowsMediaBackend(PlayerBackend):
                 "AMV4再生に必要なWindows Media Playerを利用できません。"
             )
 
-    def load(self, path: Path) -> None:
+    def load(self, path: Path, *, autoplay: bool = True) -> None:
         player = self._require_player()
         info = inspect_avi(path)
         self._fps = info.frame_rate if info is not None else 0.0
@@ -68,7 +68,7 @@ class WindowsMediaBackend(PlayerBackend):
         self._last_position = 0.0
         self._was_playing = False
         self._ended = False
-        self._play_requested = True
+        self._play_requested = autoplay
         self._stop_rate_playback()
         try:
             if self._current_path is not None and self._controls is not None:
@@ -84,7 +84,8 @@ class WindowsMediaBackend(PlayerBackend):
                 enableContextMenu=False,
             )
             self._controls = player.querySubObject("controls")
-            self._require_controls().dynamicCall("play()")
+            if autoplay:
+                self._require_controls().dynamicCall("play()")
             self._set_native_rate(1.0)
             self._current_path = path
             player.show()

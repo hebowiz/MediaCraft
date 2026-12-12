@@ -75,3 +75,13 @@ def test_failed_first_initialization_can_be_retried(backends, monkeypatch):
     backend.load(Path("first.mp4"))
     assert mpv.initialized and mpv.loaded_path == Path("first.mp4")
     assert not windows.initialized
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".avi"])
+def test_stopped_load_is_forwarded_to_selected_backend(backends, suffix):
+    backend, mpv, windows = backends
+    backend.initialize(123)
+    backend.load(Path("first" + suffix), autoplay=False)
+    active = windows if suffix == ".avi" else mpv
+    assert active.loaded_path == Path("first" + suffix)
+    assert active.paused and active.current_position == 0
