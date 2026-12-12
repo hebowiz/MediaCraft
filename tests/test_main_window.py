@@ -1,3 +1,5 @@
+import pytest
+
 from conftest import FakeBackend
 from PySide6.QtCore import QPointF, QEvent, Qt
 from PySide6.QtGui import QAction, QKeySequence, QMouseEvent
@@ -128,8 +130,12 @@ def test_shell_open_replaces_playlist_by_default(qtbot, monkeypatch, tmp_path) -
     assert backend.loaded_path == incoming.resolve()
 
 
+@pytest.mark.parametrize(
+    "state",
+    [PlaybackState.PLAYING, PlaybackState.PAUSED, PlaybackState.FRAME_INSPECTION],
+)
 def test_shell_open_can_append_without_interrupting_playback(
-    qtbot, monkeypatch, tmp_path
+    qtbot, monkeypatch, tmp_path, state
 ) -> None:
     backend = FakeBackend()
     window = MainWindow(backend)
@@ -141,6 +147,13 @@ def test_shell_open_can_append_without_interrupting_playback(
     current.touch()
     incoming.touch()
     window._add_paths([str(current)], play_first=True)
+    if state is PlaybackState.PAUSED:
+        window._controller.toggle_play_pause()
+    elif state is PlaybackState.FRAME_INSPECTION:
+        window._frame_controller.set_inspection_mode(True)
+    backend.current_position = 15.0
+    window._controller.refresh()
+    assert window._controller.state is state
     monkeypatch.setattr(window._settings, "shell_open_mode", lambda: "append")
 
     window.open_paths_from_shell([str(incoming)])
@@ -152,6 +165,66 @@ def test_shell_open_can_append_without_interrupting_playback(
         incoming.resolve(),
     ]
     assert backend.loaded_path == current.resolve()
+    assert backend.current_position == 15.0
+    assert window._controller.state is state
+    assert backend.paused is (state is not PlaybackState.PLAYING)
+    assert window._playlist_controller.current_index == 0
+
+
+@pytest.mark.parametrize("stop_at_end", [False, True])
+def test_shell_append_while_stopped_plays_first_incoming_file(
+    qtbot, monkeypatch, tmp_path, stop_at_end
+) -> None:
+    backend = FakeBackend()
+    window = MainWindow(backend)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: backend.initialized)
+    existing = [tmp_path / "existing1.mp4", tmp_path / "existing2.mp4"]
+    incoming = [tmp_path / "incoming1.mp4", tmp_path / "incoming2.mp4"]
+    for path in existing + incoming:
+        path.touch()
+    window._add_paths([str(path) for path in existing], play_first=True)
+    if stop_at_end:
+        window._play_next()
+        backend.ended = True
+        window._controller.refresh()
+    else:
+        window._controller.stop()
+    assert window._controller.state is PlaybackState.STOPPED
+    monkeypatch.setattr(window._settings, "shell_open_mode", lambda: "append")
+
+    for path in incoming:
+        window.open_paths_from_shell([str(path)])
+    qtbot.waitUntil(lambda: not window._pending_shell_paths)
+
+    assert [entry.path for entry in window._playlist_controller.entries] == [
+        path.resolve() for path in existing + incoming
+    ]
+    assert backend.loaded_path == incoming[0].resolve()
+    assert not backend.paused
+    assert window._controller.state is PlaybackState.PLAYING
+    assert window._playlist_controller.current_index == len(existing)
+    assert window.playlist_panel.list_widget.currentRow() == len(existing)
+
+
+def test_shell_append_without_media_starts_playback(qtbot, monkeypatch, tmp_path) -> None:
+    backend = FakeBackend()
+    window = MainWindow(backend)
+    qtbot.addWidget(window)
+    incoming = tmp_path / "incoming.mp4"
+    incoming.touch()
+    monkeypatch.setattr(window._settings, "shell_open_mode", lambda: "append")
+    assert window._controller.state is PlaybackState.NO_MEDIA
+
+    window.open_paths_from_shell([str(incoming)])
+    qtbot.waitUntil(lambda: backend.loaded_path == incoming.resolve())
+
+    assert [entry.path for entry in window._playlist_controller.entries] == [
+        incoming.resolve()
+    ]
+    assert not backend.paused
+    assert window._controller.state is PlaybackState.PLAYING
 
 
 def test_fullscreen_uses_mouse_activated_overlay(qtbot, tmp_path) -> None:

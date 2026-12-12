@@ -357,7 +357,11 @@ class MainWindow(QMainWindow):
         paths = self._pending_shell_paths
         self._pending_shell_paths = []
         replace = self._settings.shell_open_mode() == "replace"
-        play_first = replace or self._controller.current_file is None
+        play_first = (
+            replace
+            or self._controller.current_file is None
+            or self._controller.state is PlaybackState.STOPPED
+        )
         self._add_paths(paths, play_first=play_first, replace=replace)
 
     def _load_file(self, path: str) -> None:
