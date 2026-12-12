@@ -1,3 +1,4 @@
+import logging
 import sys
 from pathlib import Path
 
@@ -6,7 +7,7 @@ from PySide6.QtWidgets import QApplication
 
 from mediacraft.app.logging_config import configure_logging, install_exception_hook
 from mediacraft.app.single_instance import SingleInstance, command_line_paths
-from mediacraft.ui.main_window import MainWindow
+from mediacraft.app.startup_window import StartupWindow
 
 
 DARK_STYLESHEET = """
@@ -68,6 +69,12 @@ def create_application(argv: list[str] | None = None) -> QApplication:
     return app
 
 
+def _create_main_window():
+    from mediacraft.ui.main_window import MainWindow
+
+    return MainWindow()
+
+
 def run(argv: list[str] | None = None) -> int:
     actual_argv = argv if argv is not None else sys.argv
     app = create_application(actual_argv)
@@ -77,9 +84,39 @@ def run(argv: list[str] | None = None) -> int:
     single_instance = SingleInstance(app)
     if not single_instance.acquire_or_notify(startup_paths):
         return 0
-    window = MainWindow()
-    single_instance.paths_received.connect(window.open_paths_from_shell)
-    window.show()
-    if startup_paths:
-        window.open_paths_from_shell(startup_paths)
-    return app.exec()
+    startup = StartupWindow()
+    window = None
+    pending_paths = list(startup_paths)
+
+    def receive_paths(paths: list[str]) -> None:
+        if window is None:
+            pending_paths.extend(paths)
+        else:
+            window.open_paths_from_shell(paths)
+
+    def show_main_window() -> None:
+        nonlocal window
+        if not startup.isVisible():
+            return
+        try:
+            window = _create_main_window()
+            window.show()
+            startup.close()
+            if pending_paths:
+                window.open_paths_from_shell(pending_paths)
+                pending_paths.clear()
+        except Exception:
+            logging.getLogger(__name__).exception("Application startup failed")
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.critical(startup, "MediaCraft", "起動できませんでした。ログを確認してください。")
+            startup.close()
+            app.exit(1)
+
+    single_instance.paths_received.connect(receive_paths)
+    startup.painted.connect(show_main_window)
+    startup.show()
+    try:
+        return app.exec()
+    finally:
+        single_instance.close()

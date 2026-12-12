@@ -2,8 +2,6 @@ import math
 from pathlib import Path
 from threading import Event
 
-import av
-from av.error import FFmpegError
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
@@ -60,6 +58,9 @@ class ThumbnailTask(QRunnable):
         return True
 
     def run(self) -> None:
+        import av
+        from av.error import FFmpegError
+
         if self._stop_if_cancelled():
             return
         image = QImage()
@@ -130,6 +131,9 @@ class ThumbnailPreloadTask(QRunnable):
         self._cancelled.set()
 
     def run(self) -> None:
+        import av
+        from av.error import FFmpegError
+
         try:
             with av.open(self.path) as container:
                 stream = next(item for item in container.streams if item.type == "video")

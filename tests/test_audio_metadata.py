@@ -69,7 +69,7 @@ def test_audio_metadata_normalizes_common_tag_names_and_artwork(
     artwork = QImage(4, 4, QImage.Format.Format_RGB32)
     artwork.fill(QColor("red"))
     monkeypatch.setattr(
-        "mediacraft.media.audio_metadata.av.open", lambda _path: container
+        "av.open", lambda _path: container
     )
     monkeypatch.setattr(
         "mediacraft.media.audio_metadata.frame_to_image",
@@ -94,7 +94,7 @@ def test_audio_metadata_estimates_bitrate_from_file_size(tmp_path, monkeypatch) 
         duration=2_000_000,
     )
     monkeypatch.setattr(
-        "mediacraft.media.audio_metadata.av.open", lambda _path: container
+        "av.open", lambda _path: container
     )
 
     metadata = read_audio_metadata(media_path)

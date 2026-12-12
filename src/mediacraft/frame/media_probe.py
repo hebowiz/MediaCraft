@@ -1,7 +1,5 @@
 import statistics
 
-import av
-from av.error import FFmpegError
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from mediacraft.media.avi_info import inspect_avi
@@ -39,6 +37,9 @@ class ProbeTask(QRunnable):
         self.signals = ProbeSignals()
 
     def run(self) -> None:
+        import av
+        from av.error import FFmpegError
+
         fps = 0.0
         variable: bool | None = None
         video_codec = ""

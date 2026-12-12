@@ -328,9 +328,9 @@ class MainWindow(QMainWindow):
             return
         self._player_initialized = self._controller.initialize(int(self.video_widget.winId()))
         if self._player_initialized:
-            self.statusBar().showMessage("再生エンジンを初期化しました。", 3000)
+            self.statusBar().showMessage("ファイルを開くか、ここにドロップしてください。", 3000)
             if self._pending_shell_paths:
-                self._apply_shell_paths()
+                self._shell_open_timer.start()
 
     def open_paths_from_shell(self, paths: list[str]) -> None:
         supported_paths = [
@@ -370,6 +370,8 @@ class MainWindow(QMainWindow):
             return
         self._playlist_controller.add_files([path])
         requested_index = self._playlist_controller.index_for_path(path)
+        self.statusBar().showMessage(f"開いています… {Path(path).name}")
+        self.statusBar().repaint()
         if self._controller.load_file(path):
             media_path = Path(path)
             self._settings.set_last_directory(str(media_path.parent))

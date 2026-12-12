@@ -2,8 +2,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
-import av
-from av.error import FFmpegError
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QImage
 
@@ -83,6 +81,8 @@ def _positive_int(value: object) -> int | None:
 
 
 def _duration_seconds(container: object, audio_stream: object | None) -> float:
+    import av
+
     duration = getattr(container, "duration", None)
     if duration is not None:
         try:
@@ -105,6 +105,8 @@ def _duration_seconds(container: object, audio_stream: object | None) -> float:
 
 
 def read_audio_metadata(path: str | Path) -> AudioMetadata:
+    import av
+
     media_path = Path(path)
     with av.open(str(media_path)) as container:
         audio_stream = next(
@@ -173,6 +175,8 @@ class AudioMetadataTask(QRunnable):
         self._cancelled.set()
 
     def run(self) -> None:
+        from av.error import FFmpegError
+
         metadata = AudioMetadata()
         try:
             metadata = read_audio_metadata(self.path)

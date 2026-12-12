@@ -15,6 +15,7 @@ class AdaptiveBackend(PlayerBackend):
         self._mpv = MpvBackend()
         self._windows_media = WindowsMediaBackend(windows_media_factory)
         self._active: PlayerBackend = self._mpv
+        self._ready: set[PlayerBackend] = set()
         self._window_id = 0
         self._volume = 100
         self._muted = False
@@ -22,16 +23,17 @@ class AdaptiveBackend(PlayerBackend):
 
     def initialize(self, window_id: int) -> None:
         self._window_id = window_id
-        self._mpv.initialize(window_id)
 
     def load(self, path: Path) -> None:
         next_backend: PlayerBackend
         if is_amv4(path):
-            self._windows_media.initialize(self._window_id)
             next_backend = self._windows_media
         else:
             next_backend = self._mpv
-        if self._active is not next_backend:
+        if next_backend not in self._ready:
+            next_backend.initialize(self._window_id)
+            self._ready.add(next_backend)
+        if self._active is not next_backend and self._active in self._ready:
             self._active.clear_media()
         self._active = next_backend
         self._active.set_volume(self._volume)
@@ -49,7 +51,8 @@ class AdaptiveBackend(PlayerBackend):
         self._active.stop()
 
     def clear_media(self) -> None:
-        self._active.clear_media()
+        if self._active in self._ready:
+            self._active.clear_media()
 
     def seek_absolute(self, seconds: float) -> None:
         self._active.seek_absolute(seconds)
@@ -59,18 +62,22 @@ class AdaptiveBackend(PlayerBackend):
 
     def set_speed(self, speed: float) -> None:
         self._speed = speed
-        self._active.set_speed(speed)
+        if self._active in self._ready:
+            self._active.set_speed(speed)
 
     def set_volume(self, volume: int) -> None:
         self._volume = volume
-        self._active.set_volume(volume)
+        if self._active in self._ready:
+            self._active.set_volume(volume)
 
     def set_mute(self, muted: bool) -> None:
         self._muted = muted
-        self._active.set_mute(muted)
+        if self._active in self._ready:
+            self._active.set_mute(muted)
 
     def set_ab_loop(self, start: float | None, end: float | None) -> None:
-        self._active.set_ab_loop(start, end)
+        if self._active in self._ready:
+            self._active.set_ab_loop(start, end)
 
     def save_screenshot(self, path: Path, include_subtitles: bool = False) -> None:
         self._active.save_screenshot(path, include_subtitles)
@@ -99,3 +106,4 @@ class AdaptiveBackend(PlayerBackend):
     def shutdown(self) -> None:
         self._windows_media.shutdown()
         self._mpv.shutdown()
+        self._ready.clear()
