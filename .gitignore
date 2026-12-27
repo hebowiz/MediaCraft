@@ -28,3 +28,6 @@ Thumbs.db
 # Local runtime files
 *.log
 vendor/mpv/
+vendor/mkvtoolnix/
+vendor/mkvtoolnix-downloads/
+artifacts/

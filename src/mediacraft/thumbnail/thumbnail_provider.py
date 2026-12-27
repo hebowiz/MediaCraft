@@ -344,6 +344,9 @@ class ThumbnailProvider(QObject):
         if clear_cache:
             self._coarse_cache.clear()
 
+    def idle(self) -> bool:
+        return self._thread_pool.activeThreadCount() == 0
+
     def shutdown(self) -> None:
         self._generation += 1
         if self._preload_task is not None:

@@ -24,9 +24,12 @@ python -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python scripts\setup_mpv.py
+python scripts\setup_mkvtoolnix.py
 ```
 
 `setup_mpv.py`は、[mpv公式サイトのWindows向け案内](https://mpv.io/installation/)に掲載されているshinchiro版から、64bit版libmpvを`vendor/mpv`へ配置します。取得したバイナリはGit管理対象外です。
+
+`setup_mkvtoolnix.py`は、MKVToolNix 99.0のWindows 64ビット版とソースを公式サイトから取得します。SHA-256を確認し、チャプター編集に使う2つのツールを`vendor/mkvtoolnix`に配置します。取得したファイルはGit管理対象外です。
 
 ## 起動
 
@@ -78,7 +81,7 @@ mediacraft "C:\path\to\video.mp4"
 - フレーム確認モードでの1／10／100フレーム操作
 - フレーム番号、FPS／VFR判定、動画・音声Codec、ミリ秒単位の時刻表示
 - 可変フレームレート動画の推定フレーム番号と`VFR`表示
-- 右サイドパネルのプレイリスト表示・非表示
+- 右サイドパネルのプレイリストとチャプターのタブ切り替え、パネルの表示・非表示
 - 複数ファイル／フォルダ直下の動画・音声追加
 - プレイリストへのドロップは追加入力、その他の領域へのドロップは新規リストとして置換
 - プレイリストの削除、全消去、ドラッグ並び替え、ダブルクリック再生
@@ -126,6 +129,21 @@ AMV4はWindows Media PlayerのDirectShow/VfW経路へ自動的に切り替えて
 利用できません。AMV4の再生速度変更はフレームクロック再生で実現するため、
 1.00倍以外では音声を再生できません。
 
+### チャプターを使う
+
+通常表示で `Ctrl+L` を押すと、右パネルの表示を切り替えられます。「チャプター」タブで行をダブルクリックすると、その位置に移動します。▶ が付いた行は現在の再生区間です。シークバーの紫の線にポインターを合わせると、開始時刻と名前が表示されます。右クリックでも移動できます。mpvが認識するMP4やMOVなどのチャプターの閲覧には、追加ツールは不要です。
+
+**Windows配布版にはチャプター編集用のツールが付属します。** ZIPを展開してそのまま使えます。別のバージョンを使う場合は「設定」→「MediaCraftの設定...」→「MKVToolNixフォルダー」で、`mkvextract.exe` と `mkvpropedit.exe` のあるフォルダーを指定してください。空欄に戻すと同梱版を自動検出します。
+
+1. 録画が終了したローカルMKVを開きます。大切な録画は、事前にファイル全体をコピーしてください。
+2. 再生中または一時停止中に `Ctrl+Shift+C` でチャプターを追加します。フレーム確認モードでは、フレーム送りや戻しが終わってから追加してください。
+3. 「編集」で名前や開始時刻（`HH:MM:SS.mmm`）を変更します。「現在位置に変更」で選択行の開始時刻を合わせられます。「区間をA-Bに」で、次のチャプターの先頭まで、最終行では動画の末尾まで繰り返します。
+4. タブの `*` は未保存の印です。「MKVに保存」で対象を確認すると、**元のMKVを直接変更します**。「全削除」も保存するまでは「変更を破棄」で戻せます。保存中はアプリを強制終了しないでください。
+
+録画中のファイル、複雑なチャプター、時刻や書き込みの安全性を確認できないファイルは編集できません。保存直前にファイルを排他的に開けるか検査しますが、その後に別のアプリが開く可能性は残ります。録画や他の編集作業が終わってから保存してください。
+
+保存結果が不明な場合は再保存を避け、警告に表示されたフォルダーの記録を確認してください。復旧用のXMLはチャプター情報だけを保持します。映像や音声の破損には、事前に作ったコピーが必要です。[対応条件・復旧手順・検証記録](docs/chapters.md)も参照してください。
+
 ## 主な操作
 
 以下のキーボードショートカットは、プレイリスト表示切り替えを除いてフルスクリーン表示中も利用できます。`Ctrl+L`は通常表示へ戻るまで無効になります。
@@ -135,7 +153,10 @@ AMV4はWindows Media PlayerのDirectShow/VfW経路へ自動的に切り替えて
 | --- | --- |
 | `Ctrl+O` | 1件または複数のファイルを開き、新しいプレイリストを作成 |
 | `Ctrl+S` | 現在の映像フレームを保存 |
-| `Ctrl+L` | プレイリスト表示切り替え |
+| `Ctrl+L` | 右パネルの表示切り替え |
+| `Ctrl+Shift+C` | 現在位置にチャプターを追加 |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | 前／次のチャプターへ移動 |
+| `Ctrl+Shift+S` | チャプターをMKVに保存 |
 | `Space` / `Enter` | 再生／一時停止 |
 | `S` | 停止して先頭へ戻る |
 | `←` / `→` | 5秒戻し／送り |
@@ -181,8 +202,11 @@ python -m pytest
 Pythonを必要としないone-folder形式のアプリが
 `dist\MediaCraft\MediaCraft.exe`へ生成されます。配布時は`MediaCraft`フォルダ全体を
 コピーしてください。`libmpv-2.dll`とPySide6・PyAVの依存ファイルも同フォルダへ
-収集されます。`LICENSE`、`THIRD_PARTY_NOTICES.md`、`LICENSES`フォルダも配布物へ
+収集されます。`mkvtoolnix`フォルダーにチャプター用の実行ファイルとライセンス文書を収めます。
+`LICENSE`、`THIRD_PARTY_NOTICES.md`、`LICENSES`フォルダも配布物へ
 自動的に同梱されます。これらを削除せず、`MediaCraft`フォルダ全体を配布してください。
+
+ビルド後に `python scripts/check_chapter_bundle.py` を実行すると、合成動画で同梱ツールの検出とチャプターの追加・全削除を検証できます。再配布する場合は、アプリのZIPと同じ場所から `dist/mkvtoolnix-99.0.tar.xz` も取得できるようにしてください。
 
 ローカルでのビルド、起動、通常終了は検証済みです。正式配布前には、Pythonや
 開発ツールを導入していないクリーンなWindows環境での最終確認を行います。
@@ -194,7 +218,7 @@ Pythonを必要としないone-folder形式のアプリが
 
 `main`へのpushとPull Requestでは、GitHub ActionsがPython 3.11.9環境で全テストを
 実行します。`pyproject.toml`のバージョンと一致する`v*`タグをpushすると、Windows版の
-テスト、libmpv取得、one-folderビルド、ZIP圧縮、SHA-256生成、GitHub Release作成まで
+テスト、libmpvとMKVToolNixの取得、one-folderビルド、同梱ツールの検証、ZIP圧縮、SHA-256生成、GitHub ReleaseへのアプリとMKVToolNixソースの登録まで
 自動実行されます。リリース時の主要依存バージョンは`requirements-lock.txt`で固定されます。
 
 ```powershell

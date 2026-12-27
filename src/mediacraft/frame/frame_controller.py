@@ -31,6 +31,10 @@ class FrameController(QObject):
     def inspection_mode(self) -> bool:
         return self._inspection_mode
 
+    @property
+    def stepping(self) -> bool:
+        return bool(self._pending_steps) or self._throttle_timer.isActive()
+
     def toggle_inspection_mode(self) -> None:
         self.set_inspection_mode(not self._inspection_mode)
 

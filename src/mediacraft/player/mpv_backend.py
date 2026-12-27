@@ -21,6 +21,10 @@ class MpvBackend(PlayerBackend):
         self._mpv_module: ModuleType | None = None
         self._player: Any | None = None
         self._dll_directory: Any | None = None
+        self._requested_id: int | None = None
+        self._untracked_load = False
+        self._starting_id: int | None = None
+        self._loaded_id: int | None = None
 
     def initialize(self, window_id: int) -> None:
         if self._player is not None:
@@ -41,6 +45,7 @@ class MpvBackend(PlayerBackend):
                 log_handler=self._log_message,
                 loglevel="warn",
             )
+            self._player.register_event_callback(self._on_event)
         except (ImportError, OSError) as exc:
             raise BackendUnavailableError(
                 "libmpvを読み込めません。libmpv-2.dllの配置を確認してください。"
@@ -53,11 +58,71 @@ class MpvBackend(PlayerBackend):
         try:
             if not autoplay:
                 player.pause = True
-            player.command("loadfile", str(path), "replace")
+            result = player.command("loadfile", str(path), "replace")
+            self._requested_id = result.get("playlist_entry_id") if isinstance(result, dict) else None
+            if self._requested_id is None:
+                # Older loadfile implementations expose the ID only via playlist.
+                entries = getattr(player, "playlist", None) or ()
+                if len(entries) == 1:
+                    self._requested_id = entries[0].get("id")
+            self._untracked_load = self._requested_id is None
             # mpv may set pause at EOF while replacing the previous file.
             player.pause = not autoplay
         except Exception as exc:
             raise BackendError(f"動画を読み込めませんでした: {exc}") from exc
+
+    def _on_event(self, event) -> None:
+        # Only copy IDs on mpv's event thread. Qt polls the matching load.
+        ids = self._mpv_module.MpvEventID
+        if event.event_id.value == ids.START_FILE:
+            self._starting_id = event.data.playlist_entry_id
+        elif event.event_id.value == ids.FILE_LOADED:
+            self._loaded_id = self._starting_id
+        elif event.event_id.value == ids.END_FILE:
+            self._loaded_id = None
+
+    def media_released(self) -> bool:
+        return self._player.idle_active is True and self._player.path is None
+
+    def tracks(self) -> dict:
+        return {key: getattr(self._player, key) for key in ("aid", "sid", "vid")}
+
+    def restore_tracks(self, tracks: dict):
+        for name, value in tracks.items():
+            if value is not None and getattr(self._player, name) != value:
+                setattr(self._player, name, value)
+
+    def zero_origin(self) -> bool:
+        try:
+            return not self._untracked_load and self.ready() and self._player.demuxer_start_time == 0
+        except Exception:
+            return False
+
+    def settled_position(self) -> float | None:
+        try:
+            if self.ready() and self._player.seeking is False:
+                value = self._player.time_pos
+                if value is not None and self._player.seeking is False:
+                    return float(value)
+        except Exception:
+            pass
+        return None
+
+    def ready(self) -> bool:
+        return self._untracked_load or (self._requested_id is not None and self._requested_id == self._loaded_id)
+
+    def chapters(self) -> list[dict] | None:
+        if self._untracked_load:
+            return []
+        if not self.ready():
+            return None
+        return self._perform("チャプターを取得できません", lambda p: p.chapter_list or [])
+
+    def current_chapter(self) -> int | None:
+        try:
+            return self._require_player().chapter
+        except Exception:
+            return None
 
     def play(self) -> None:
         self._perform("再生を開始できませんでした", lambda player: setattr(player, "pause", False))
@@ -73,6 +138,8 @@ class MpvBackend(PlayerBackend):
         self._perform("停止できませんでした", stop_player)
 
     def clear_media(self) -> None:
+        self._requested_id = None
+        self._untracked_load = False
         self._perform(
             "動画を閉じられませんでした",
             lambda player: player.command("stop"),

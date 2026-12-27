@@ -34,6 +34,16 @@ class ABRepeatController(QObject):
     def enabled(self) -> bool:
         return self._enabled
 
+    def repeat_interval(self, start: float, end: float) -> bool:
+        if not self._has_media() or not 0 <= start < end <= self._player.duration:
+            return False
+        if not self._player.set_ab_loop(start, end):
+            return False
+        self._a, self._b, self._enabled = start, end, True
+        self._player.seek_absolute(start, user_initiated=False)
+        self._emit_state()
+        return True
+
     def set_point_a(self) -> bool:
         if not self._has_media():
             return False

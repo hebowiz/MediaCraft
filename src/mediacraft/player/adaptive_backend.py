@@ -41,6 +41,30 @@ class AdaptiveBackend(PlayerBackend):
         self._active.set_speed(self._speed)
         self._active.load(path, autoplay=autoplay)
 
+    def media_released(self) -> bool:
+        return self._active.media_released()
+
+    def tracks(self) -> dict:
+        return self._active.tracks()
+
+    def restore_tracks(self, tracks: dict):
+        self._active.restore_tracks(tracks)
+
+    def zero_origin(self) -> bool:
+        return self._active.zero_origin()
+
+    def settled_position(self) -> float | None:
+        return self._active.settled_position()
+
+    def ready(self) -> bool:
+        return self._active.ready()
+
+    def chapters(self) -> list[dict] | None:
+        return self._active.chapters()
+
+    def current_chapter(self) -> int | None:
+        return self._active.current_chapter()
+
     def play(self) -> None:
         self._active.play()
 

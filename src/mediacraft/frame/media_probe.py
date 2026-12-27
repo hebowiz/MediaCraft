@@ -125,6 +125,9 @@ class MediaProbe(QObject):
         task.signals.codecs_finished.connect(self.codecs_ready.emit)
         self._thread_pool.start(task)
 
+    def idle(self) -> bool:
+        return self._thread_pool.activeThreadCount() == 0
+
     def shutdown(self) -> None:
         self._thread_pool.clear()
         self._thread_pool.waitForDone(1000)

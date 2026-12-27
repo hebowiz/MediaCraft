@@ -23,6 +23,7 @@ class SettingsDialog(QDialog):
         thumbnail_preload_enabled: bool,
         shell_open_mode: str,
         parent=None,
+        mkvtoolnix_directory: str = "",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("設定")
@@ -62,7 +63,16 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setStyleSheet("color: #aeb5c0;")
 
+        self.tools_edit = QLineEdit(mkvtoolnix_directory)
+        self.tools_edit.setPlaceholderText("自動検出")
+        choose_tools = QPushButton("参照...")
+        choose_tools.clicked.connect(self._choose_tools)
+        tools_row = QHBoxLayout()
+        tools_row.addWidget(self.tools_edit, 1)
+        tools_row.addWidget(choose_tools)
+
         form = QFormLayout()
+        form.addRow("MKVToolNixフォルダー", tools_row)
         form.addRow("スクリーンショット保存先", directory_row)
         form.addRow("スクリーンショット形式", self.screenshot_format_combo)
         form.addRow("サムネイル", self.thumbnail_preload_checkbox)
@@ -96,6 +106,15 @@ class SettingsDialog(QDialog):
     @property
     def shell_open_mode(self) -> str:
         return str(self.shell_open_mode_combo.currentData())
+
+    @property
+    def mkvtoolnix_directory(self):
+        return self.tools_edit.text().strip()
+
+    def _choose_tools(self):
+        folder = QFileDialog.getExistingDirectory(self, "MKVToolNixフォルダー", self.tools_edit.text())
+        if folder:
+            self.tools_edit.setText(folder)
 
     def _choose_screenshot_directory(self) -> None:
         start = self.screenshot_directory or str(Path.home())

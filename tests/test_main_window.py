@@ -35,7 +35,7 @@ def test_window_initializes_backend_and_controls(qtbot) -> None:
     assert "設定" in {action.text() for action in window.menuBar().actions()}
     assert "ヘルプ" in {action.text() for action in window.menuBar().actions()}
     assert window.shortcut_help_action.text() == "キーボードショートカット..."
-    assert len(window._shortcut_help_entries) == len(window._shortcuts) == 30
+    assert len(window._shortcut_help_entries) == len(window._shortcuts) == 34
     assert {entry.key for entry in window._shortcut_help_entries} == set(
         window._shortcut_by_key
     )
@@ -52,6 +52,7 @@ def test_settings_dialog_updates_runtime_preferences(qtbot, monkeypatch, tmp_pat
     qtbot.waitUntil(lambda: backend.initialized)
 
     class AcceptedSettingsDialog:
+        mkvtoolnix_directory = window._settings.mkvtoolnix_directory()
         screenshot_directory = str(tmp_path / "captures")
         screenshot_format = "jpeg"
         thumbnail_preload_enabled = False

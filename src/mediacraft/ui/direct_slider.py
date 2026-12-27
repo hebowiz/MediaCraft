@@ -1,6 +1,10 @@
+from bisect import bisect_left
+
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPaintEvent, QPainter, QPen
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider
+
+from mediacraft.chapters.model import SECOND, Chapter
 
 
 class DirectSlider(QSlider):
@@ -13,6 +17,8 @@ class DirectSlider(QSlider):
 
     def __init__(self, orientation: Qt.Orientation, parent=None) -> None:
         super().__init__(orientation, parent)
+        self._chapters: tuple[Chapter, ...] = ()
+        self._marker_geometry = None
         self._pointer_active = False
         self._ab_start: float | None = None
         self._ab_end: float | None = None
@@ -20,6 +26,21 @@ class DirectSlider(QSlider):
         self._ab_enabled = False
         self._centered_track = False
         self.setMouseTracking(True)
+
+    def set_chapters(self, chapters: tuple[Chapter, ...]) -> None:
+        self._chapters = tuple(sorted(chapters, key=lambda c: c.start_ns))
+        self._marker_geometry = None
+        self.update()
+
+    def hovered_chapter(self, seconds: float) -> str:
+        if not self._chapters or self._ab_duration <= 0:
+            return ""
+        ns = round(seconds * SECOND)
+        i = bisect_left(self._chapters, ns, key=lambda c: c.start_ns)
+        item = min(self._chapters[max(0, i - 1):i + 1], key=lambda c: abs(c.start_ns - ns))
+        if abs(item.start_ns - ns) * max(1, self.width() - 14) <= 4 * SECOND * self._ab_duration:
+            return item.label()
+        return ""
 
     def set_centered_track(self, enabled: bool) -> None:
         self._centered_track = enabled
@@ -130,6 +151,17 @@ class DirectSlider(QSlider):
         if self._ab_enabled and start_x is not None and end_x is not None:
             fill = QColor(240, 180, 41, 210)
             painter.fillRect(start_x, groove.top(), max(1, end_x - start_x), groove.height(), fill)
+        if self._centered_track and self._ab_duration and self._chapters:
+            geometry = (track_left, track_right, self._ab_duration)
+            if self._marker_geometry != geometry:
+                self._marker_geometry = geometry
+                self._markers = {
+                    round(track_left + (track_right - track_left) * c.start_ns / SECOND / self._ab_duration)
+                    for c in self._chapters if 0 <= c.start_ns <= self._ab_duration * SECOND
+                }
+            painter.setPen(QPen(QColor("#daabff"), 1))
+            for x in self._markers:
+                painter.drawLine(x, track_y - 5, x, track_y + 4)
         if start_x is not None:
             painter.setPen(QPen(QColor("#61d287"), 2))
             painter.drawLine(start_x, 1, start_x, self.height() - 2)

@@ -42,6 +42,17 @@ class ThumbnailPreview(QWidget):
         layout.setSpacing(4)
         layout.addWidget(self.image_label)
         layout.addLayout(details)
+        self.chapter_label = QLabel()
+        self.chapter_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.chapter_label.setWordWrap(True)
+        self.chapter_label.setFixedWidth(self.IMAGE_WIDTH)
+        self.chapter_label.setStyleSheet("color: #daabff;")
+        self.chapter_label.hide()
+        layout.addWidget(self.chapter_label)
+
+    def set_chapter(self, text: str):
+        self.chapter_label.setText(text)
+        self.chapter_label.setVisible(bool(text))
 
     def show_pending(
         self,

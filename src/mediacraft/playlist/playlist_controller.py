@@ -1,4 +1,5 @@
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -34,6 +35,7 @@ class PlaylistController(QObject):
         rng: random.Random | None = None,
     ) -> None:
         super().__init__(parent)
+        self.allow_change: Callable[[Callable], bool] = lambda action: True
         self._entries: list[PlaylistEntry] = []
         self._current_index = -1
         self._duration_cache: dict[Path, float] = {}
@@ -82,6 +84,8 @@ class PlaylistController(QObject):
             return
         current_path = self._current_path()
         current_removed = self._current_index in valid
+        if current_removed and not self.allow_change(lambda: self.remove_indices(valid)):
+            return
         previous_index = self._current_index
         for index in valid:
             del self._entries[index]
@@ -99,6 +103,8 @@ class PlaylistController(QObject):
 
     def clear(self) -> None:
         if not self._entries:
+            return
+        if not self.allow_change(self.clear):
             return
         self._entries.clear()
         self._current_index = -1
@@ -138,6 +144,8 @@ class PlaylistController(QObject):
             self.play_requested.emit(str(current_path))
             return True
         if self._shuffle_enabled:
+            if not self.allow_change(lambda: self.play_next(automatic=automatic)):
+                return True
             return self._play_next_shuffled()
         next_index = 0 if self._current_index < 0 else self._current_index + 1
         if next_index >= len(self._entries) and self._repeat_mode is RepeatMode.ALL:
@@ -146,6 +154,8 @@ class PlaylistController(QObject):
 
     def play_previous(self) -> bool:
         if self._shuffle_enabled:
+            if len(self._shuffle_history) >= 2 and not self.allow_change(self.play_previous):
+                return True
             return self._play_previous_shuffled()
         if self._current_index <= 0:
             return False

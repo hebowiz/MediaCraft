@@ -17,7 +17,15 @@ the license texts.
 | python-mpv 1.0.8 | Python interface to libmpv | GPL-2.0-or-later or LGPL-2.1-or-later | `LICENSES/python-mpv-GPL.txt` and `LICENSES/python-mpv-LGPL.txt`; <https://github.com/jaseg/python-mpv> |
 | mpv / libmpv and its statically linked dependencies | Playback engine | GPL-3.0-or-later for the selected shinchiro build | `LICENSES/GPL-3.0.txt`; <https://github.com/mpv-player/mpv> |
 | shinchiro mpv-winbuild-cmake release 20261210 | Windows libmpv build | Individual component licenses; selected FFmpeg build enables GPL and version 3 | Build record: `vendor/mpv/BUILD.txt`; corresponding build scripts and sources: <https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210> |
+| MKVToolNix 99.0 x64 (mkvextract and mkvpropedit) | Standalone MKV chapter tools | GNU GPL v2 and included component licenses | `mkvtoolnix/doc/COPYING.txt`, `mkvtoolnix/doc/README.txt`, `mkvtoolnix/doc/licenses/` and <https://mkvtoolnix.download/sources/mkvtoolnix-99.0.tar.xz> |
 | PyInstaller 6.21.0 bootloader | Windows executable bootstrap | GPL-2.0-or-later with the PyInstaller bootloader exception | `LICENSES/PyInstaller.txt`; <https://github.com/pyinstaller/pyinstaller/tree/v6.21.0> |
+
+MKVToolNix is copyright Moritz Bunkus and contributors. MediaCraft invokes the
+unmodified tools as separate programs. Their upstream README lists third-party
+components and credits. The Windows release includes the matching upstream source
+archive `mkvtoolnix-99.0.tar.xz` as a separate download alongside the application ZIP
+at <https://github.com/hebowiz/MediaCraft/releases>. Keep the source archive available
+with any redistributed builds. See `mkvtoolnix/BUILD.txt` for URLs and SHA-256 digests.
 
 MediaCraft dynamically loads the separately distributed Qt and libmpv DLLs. Recipients
 may replace those DLLs with compatible modified builds. MediaCraft imposes no restriction

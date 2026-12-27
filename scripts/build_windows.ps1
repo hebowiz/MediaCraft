@@ -32,6 +32,10 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "PyInstaller build failed."
     }
+    & $pythonExe scripts/setup_mkvtoolnix.py --package
+    if ($LASTEXITCODE -ne 0) {
+        throw "MKVToolNix packaging failed."
+    }
 }
 finally {
     Pop-Location
@@ -42,7 +46,8 @@ Copy-Item -LiteralPath $licenseFile -Destination $distributionRoot -Force
 Copy-Item -LiteralPath $noticesFile -Destination $distributionRoot -Force
 Copy-Item -LiteralPath $licenseDirectory -Destination $distributionRoot -Recurse -Force
 
-foreach ($relativePath in @("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES\GPL-3.0.txt")) {
+foreach ($relativePath in @("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES\GPL-3.0.txt",
+        "mkvtoolnix\mkvextract.exe", "mkvtoolnix\mkvpropedit.exe", "mkvtoolnix\doc\COPYING.txt")) {
     $packagedPath = Join-Path $distributionRoot $relativePath
     if (-not (Test-Path -LiteralPath $packagedPath -PathType Leaf)) {
         throw "License material was not packaged: $packagedPath"

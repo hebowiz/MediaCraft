@@ -36,6 +36,7 @@ class PlayerController(QObject):
         self._frame_inspection = False
         self._end_reported = False
 
+        self._suspended = False
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self.refresh)
@@ -75,6 +76,10 @@ class PlayerController(QObject):
     @property
     def frame_number(self) -> int:
         return self._frame_number
+
+    @property
+    def backend(self) -> PlayerBackend:
+        return self._backend
 
     def initialize(self, window_id: int) -> bool:
         if self._initialized:
@@ -301,8 +306,21 @@ class PlayerController(QObject):
         self._set_state(state)
         return True
 
+    def suspend_refresh(self):
+        self._suspended = True
+        self._timer.stop()
+
+    def resume_refresh(self, error: str = ""):
+        self._suspended = False
+        if error:
+            self._fail(error)
+            self.playback_changed.emit(False)
+        if self._initialized:
+            self._timer.start()
+
     def refresh(self) -> None:
-        if not self._initialized or self._current_file is None:
+        if (self._suspended or not self._initialized or self._current_file is None
+                or not self._backend.ready()):
             return
         try:
             position = self._backend.position()

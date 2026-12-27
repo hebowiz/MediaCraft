@@ -11,6 +11,31 @@ class BackendUnavailableError(BackendError):
 
 
 class PlayerBackend(ABC):
+    def chapters(self) -> list[dict] | None:
+        """None while loading, empty for backends without chapters."""
+        return []
+
+    def current_chapter(self) -> int | None:
+        return None
+
+    def media_released(self) -> bool:
+        return True
+
+    def tracks(self) -> dict:
+        return {}
+
+    def restore_tracks(self, tracks: dict):
+        pass
+
+    def zero_origin(self) -> bool:
+        return False
+
+    def settled_position(self) -> float | None:
+        return self.position()
+
+    def ready(self) -> bool:
+        return True
+
     @abstractmethod
     def initialize(self, window_id: int) -> None:
         """Initialize the backend and bind video output to a native window."""

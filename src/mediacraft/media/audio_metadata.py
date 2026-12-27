@@ -213,6 +213,9 @@ class AudioMetadataProbe(QObject):
             if self._thread_pool.tryTake(task):
                 self._tasks.discard(task)
 
+    def idle(self) -> bool:
+        return self._thread_pool.activeThreadCount() == 0
+
     def shutdown(self) -> None:
         self.cancel()
         self._thread_pool.waitForDone(1000)

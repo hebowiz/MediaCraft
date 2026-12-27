@@ -77,6 +77,12 @@ class AppSettings:
     def set_thumbnail_preload_enabled(self, enabled: bool) -> None:
         self._settings.setValue("thumbnail/preload_enabled", enabled)
 
+    def mkvtoolnix_directory(self) -> str:
+        return str(self._settings.value("chapters/mkvtoolnix", ""))
+
+    def set_mkvtoolnix_directory(self, directory: str):
+        self._settings.setValue("chapters/mkvtoolnix", directory)
+
     def shell_open_mode(self) -> str:
         value = str(self._settings.value("files/shell_open_mode", "replace"))
         return value if value in {"replace", "append"} else "replace"
