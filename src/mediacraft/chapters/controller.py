@@ -180,9 +180,9 @@ class ChapterController(QObject):
             self.model.items = items[:row] + items[row + 1:]
             self.render(row=min(row, len(items) - 2))
 
-    def confirm(self, text: str):
+    def confirm(self, text: str, title="チャプター"):
         return QMessageBox.question(
-            self.window, "チャプター", text,
+            self.window, title, text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
@@ -261,7 +261,7 @@ class ChapterController(QObject):
     def save(self, continuation=None):
         from mediacraft.chapters.save_session import SaveSession
 
-        if self.session or self.window.channels.busy or self.unknown or not self.snapshot or not self.model.dirty:
+        if not self.window.channels.available() or self.unknown or not self.snapshot or not self.model.dirty:
             return
         if (self.window._frame_controller.stepping or self.slider.isSliderDown()
                 or self.backend.settled_position() is None):

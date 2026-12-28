@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 from time import monotonic
 
@@ -17,6 +18,17 @@ class ChannelController(QObject):
         self.backend = self.player.backend
         self.action = QAction("マルチCH…", window)
         self.action.triggered.connect(self.open)
+        self.player.check_packages = not window.preview and hasattr(self.backend, "package_info")
+        self.commands = []
+        if not window.preview:
+            for label, handler in (("再生構成を保存", self.save),
+                                   ("保存済みの再生構成を復元", self.restore),
+                                   ("再生構成を初期化", self.initialize),
+                                   ("保存済みの再生構成を削除", lambda: self.save(delete=True))):
+                action = QAction(label, window)
+                action.triggered.connect(handler)
+                action.setEnabled(False)
+                self.commands.append(action)
         self.dialog = None
         self.pip = None
         self.generation = 0
@@ -41,6 +53,12 @@ class ChannelController(QObject):
         self.check = self.pending = bool(path)
         self.failed = self.busy = self.close_requested = False
         self.plan = self.request = self.applying = None
+        self.package = self.default = self.single = None
+        self.reading = bool(path and self.player.check_packages and Path(path).suffix.lower() == ".mkv")
+        if self.reading:
+            from mediacraft.player import attachments
+            cancel = self.cancel
+            self.worker(lambda: attachments.inspect(Path(path), cancel=cancel), self.inspected)
         if self.dialog:
             self.dialog.close()
             self.dialog.deleteLater()
@@ -63,21 +81,40 @@ class ChannelController(QObject):
         if generation == self.generation:
             callback(result)
 
+    def inspected(self, result):
+        self.reading = False
+        if not isinstance(result, Exception) and result.identity != self.player.package_identity:
+            result = ValueError("読み込み中にファイルが変わりました。")
+        if isinstance(result, Exception):
+            self.window.statusBar().showMessage(f"再生構成を使用できません。{result}", 7000)
+        else:
+            self.package = result
+        if not self.package or not self.package.raw:
+            self.player.release_start()
+        self.detect()
+
     def detect(self, *_):
-        if not self.check or not self.backend.ready():
+        if self.reading or not self.check or not self.backend.ready():
             return
         self.check = False
         try:
-            info = self.backend.channel_info()
+            from mediacraft.player.channels import Plan, identify, probe
+            saved = self.package and self.package.raw
+            info = self.backend.package_info() if saved else self.backend.channel_info()
             if not info:
                 self.pending = False
+                self.player.release_start(safe=not saved)
+                if self.package and not saved and (simple := self.backend.package_info()):
+                    tracks = identify(simple[0])
+                    selected = {t.kind: t for t in tracks if t.selectable and t.selected}
+                    if video := selected.get("video"):
+                        self.single = Plan(tracks, simple[1], video, video, selected.get("audio"))
                 return
-            from mediacraft.player.channels import identify, probe
             tracks = identify(info[0])
             # channel_info also requests a reference check for a lone video
             # shorter than its MKV. Exclude apparent duplicates from cover art.
             media = [t for t in tracks if t.kind in ("audio", "video")]
-            if (not self.window.preview and any(not t.selectable for t in media)
+            if (not saved and not self.window.preview and any(not t.selectable for t in media)
                     and not any(sum(t.selectable and t.kind == k for t in media) > 1
                                 for k in ("audio", "video"))):
                 self.pending = False
@@ -98,6 +135,13 @@ class ChannelController(QObject):
         if isinstance(result, Exception):
             self.finished(result)
             return
+        self.default = result
+        if self.package and self.package.raw:
+            try:
+                result = self.package.restore(result)
+            except Exception as exc:
+                self.package = None
+                self.window.statusBar().showMessage(f"保存済みのCHを確認できません。{exc}", 8000)
         self.request = result
         self.requested_at = monotonic()
         self.apply()
@@ -175,6 +219,7 @@ class ChannelController(QObject):
                 self.close_requested = False
                 QTimer.singleShot(0, self.window, self.window.close)
         if isinstance(result, Exception):
+            self.player.release_start(safe=False)
             self.failed = old is None
             message = f"マルチCH：{result}"
             self.window.statusBar().showMessage(message, 8000)
@@ -187,6 +232,7 @@ class ChannelController(QObject):
             self.request = None
             return
         self.plan = result
+        self.player.release_start()
         if self.window.preview:
             self.window.preview.applied(result)
         self._set_interactive(result.inset is not None)
@@ -201,6 +247,73 @@ class ChannelController(QObject):
             self.timer.start()
         elif self.dialog:
             self.dialog.sync(result)
+
+    def available(self):
+        chapters = self.window.chapters
+        return not (self.pending or self.busy or self.request or self.failed or self.reading
+                    or chapters.session or chapters.prompting or self.window._frame_controller.stepping
+                    or chapters.slider.isSliderDown() or (self.pip and self.pip.handle))
+
+    def update_commands(self):
+        ready = self.available()
+        writable = ready and self.package and not self.window.chapters.unknown
+        saved = writable and self.package.raw
+        for action, enabled in zip(self.commands, (writable and (self.plan or self.single),
+                                                   saved, ready and self.plan, saved)):
+            action.setEnabled(bool(enabled))
+
+    def initialize(self):
+        if self.available() and self.plan:
+            self.change(replace(self.plan, display=self.plan.reference, audio=self.default.audio,
+                                inset=None, mixer=()), sync_dialog=True)
+
+    def restore(self):
+        if not self.available() or not self.package:
+            return
+        from mediacraft.player import attachments
+
+        path, cancel = self.player.current_file, self.cancel
+        def received(result):
+            self.reading = False
+            if (isinstance(result, Exception) or not self.package or result.identity != self.package.identity
+                    or not result.raw or not self.available()):
+                self.window.statusBar().showMessage("再生構成を確認できません。ファイルを開き直してください。", 8000)
+                return
+            self.package = result
+            if self.plan:
+                try:
+                    self.change(result.restore(self.plan), sync_dialog=True)
+                except ValueError as exc:
+                    self.window.statusBar().showMessage(str(exc), 8000)
+            else:
+                self.pending = self.check = True
+                self.detect()
+
+        self.reading = True
+        self.worker(lambda: attachments.inspect(path, cancel=cancel), received)
+
+    def save(self, *, delete=False):
+        from mediacraft.player.config_session import ConfigurationSession
+
+        chapters = self.window.chapters
+        if not self.available() or not self.package or chapters.unknown:
+            return
+        if (chapters.pending or chapters.pool.activeThreadCount() or self.backend.settled_position() is None):
+            self.window._show_toast("読み込みとシークの完了後に操作してください。")
+            return
+        action = "削除" if delete else "保存"
+        chapters.prompting = True
+        try:
+            if not chapters.confirm(
+                f"{self.player.current_file}\n\n録画が終了したMKVを直接変更します。中断すると破損するおそれがあります。"
+                f"復旧用JSONに映像・音声は含まれません。\n再生構成を{action}しますか？", "再生構成"
+            ):
+                return
+        finally:
+            chapters.prompting = False
+        if self.available():
+            chapters.session = ConfigurationSession(chapters, delete)
+            chapters.session.start()
 
     def open(self):
         if not self.plan or self.window.chapters.session:

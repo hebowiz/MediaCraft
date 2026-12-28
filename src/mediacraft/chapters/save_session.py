@@ -1,5 +1,6 @@
 """Coordinate the asynchronous write without sending a normal playlist load."""
 
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 
@@ -18,6 +19,7 @@ class SaveSession(QObject):
         self.player = chapters.player
         self.backend = chapters.backend
         self.source = chapters.snapshot
+        self.path = self.player.current_file
         self.items = chapters.model.items
         self.row = chapters.panel.listing.currentRow()
         self.continuation = continuation
@@ -37,8 +39,19 @@ class SaveSession(QObject):
             self.result = ValueError("復旧用フォルダーを取得できません。")
             self._finish()
             return
-        root = Path(directory) / "chapter-recovery"
+        self.prepare(Path(directory))
+
+    def prepare(self, directory):
+        root = directory / "chapter-recovery"
         self.chapters.worker(lambda: service.prepare(self.source, self.items, root), self._prepared)
+
+    def validate_source(self):
+        if (self.player.current_file != self.source.path or not self.backend.zero_origin()
+                or round(self.backend.duration() * SECOND) != self.source.duration):
+            raise ValueError("保存対象の再生情報が一致しません。")
+
+    def commit(self):
+        return service.commit(self.plan)
 
     def _prepared(self, result):
         if isinstance(result, Exception):
@@ -47,9 +60,7 @@ class SaveSession(QObject):
             return
         self.plan = result
         try:
-            if (self.player.current_file != self.source.path or not self.backend.zero_origin()
-                    or round(self.backend.duration() * SECOND) != self.source.duration):
-                raise ValueError("保存対象の再生情報が一致しません。")
+            self.validate_source()
             self.tracks = self.backend.tracks()
             self.channels = self.window.channels.plan
             self.playing = not self.backend.is_paused() and not self.backend.has_ended()
@@ -83,7 +94,7 @@ class SaveSession(QObject):
                 if self.backend.media_released() and self.window.chapter_readers_idle():
                     self.timer.stop()
                     self.chapters.render("MKVに書き込み・検証中…")
-                    self.chapters.worker(lambda: service.commit(self.plan), self._written)
+                    self.chapters.worker(self.commit, self._written)
                 return
             position = self.backend.settled_position()
             if not self.backend.ready() or position is None:
@@ -100,11 +111,14 @@ class SaveSession(QObject):
                 repeat = self.window._ab_repeat_controller
                 if repeat.enabled:
                     self.backend.set_ab_loop(repeat.point_a, repeat.point_b)
+                self._wait("tracks")
+                return
+            if self.phase == "tracks":
                 self.backend.seek_absolute(self.position)
                 self._wait("seek")
                 return
-            if abs(position - self.position) > 0.1:
-                return
+            if abs(position - self.position) > .001:
+                raise ValueError(f"復元位置が一致しません。要求 {self.position:.6f} 秒、実測 {position:.6f} 秒")
             if self.backend.tracks() != self.tracks:
                 raise ValueError("音声・字幕・映像の選択を復元できません。")
             if self.playing:
@@ -127,16 +141,23 @@ class SaveSession(QObject):
         else:
             self._wait("configured")
 
-    def _written(self, result):
-        self.result = result
+    def record(self, result):
+        ctrl = self.window.channels
         if isinstance(result, service.Saved):
             self.chapters.snapshot = result.snapshot
             self.chapters.model.saved = self.items
+            if ctrl.package and ctrl.package.identity == self.source.identity:
+                ctrl.package = replace(ctrl.package, identity=result.snapshot.identity)
         elif isinstance(result, service.WriteUnknown):
             self.chapters.unknown = True
+            ctrl.package = None
+
+    def _written(self, result):
+        self.result = result
+        self.record(result)
         self.chapters.render("再生位置を復元中…")
         try:
-            self.backend.load(self.source.path, autoplay=False)
+            self.backend.load(self.path, autoplay=False)
             self._wait("load")
         except Exception as exc:
             self.restore_error = str(exc)
@@ -144,7 +165,10 @@ class SaveSession(QObject):
 
     def _finish(self):
         if self.plan and not self.restore_error:
-            self.window.resume_chapter_readers(self.source.path)
+            self.window.resume_chapter_readers(self.path)
         self.player.resume_refresh(self.restore_error)
-        self.chapters.finished(self)
+        self.finished()
         self.deleteLater()
+
+    def finished(self):
+        self.chapters.finished(self)

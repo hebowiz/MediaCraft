@@ -44,6 +44,9 @@ class AdaptiveBackend(PlayerBackend):
     def media_released(self) -> bool:
         return self._active.media_released()
 
+    def package_info(self):
+        return self._mpv.package_info() if self._active is self._mpv else None
+
     def channel_info(self):
         return self._active.channel_info()
 

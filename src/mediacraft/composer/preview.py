@@ -1,5 +1,5 @@
 """One embedded preview player per editor, independent of the normal player."""
-from dataclasses import asdict, replace
+from dataclasses import replace
 import logging
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
@@ -8,8 +8,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from mediacraft.composer.project import validate_preview
-from mediacraft.player.channels import Inset, Strip, NS
+from mediacraft.player import configuration
+from mediacraft.player.channels import NS
 from mediacraft.player.mpv_backend import MpvBackend
 from mediacraft.ui.main_window import MainWindow
 
@@ -38,37 +38,11 @@ class Adapter(QObject):
             tracks[row["clipId"]] = replace(t, end=int(row["endNs"]))
         if len(tracks) != len(by_index) or len(tracks) != len(rows):
             raise ValueError("トラックを一意に識別できません。")
-        state = self.data["preview"]
-        validate_preview(state)
-        ref = tracks[self.data["main"]]
-        view = tracks.get(state.get("large"), ref)
-        audio = tracks.get(state.get("audio"), tracks.get(self.data["audio"]))
-        inset = None
-        if state.get("insets"):
-            row = state["insets"][0]
-            mini = tracks.get(row["clipId"])
-            if mini and mini != view and mini.kind == "video":
-                inset = Inset(mini, **row["options"])
-        if view.kind != "video" or (audio and audio.kind != "audio"):
-            raise ValueError("プレビューのCH種別が一致しません。")
-        mixer = state.get("mixer", {})
-        strips = ()
-        if mixer and any(key in tracks for key in mixer):
-            strips = tuple(Strip(**mixer.get(self.ids[t.index], {"enabled": False}))
-                           for t in plan.choices("audio"))
-        return replace(plan, tracks=tuple(tracks[self.ids[t.index]] for t in plan.tracks if t.selectable),
-                       reference=ref, display=view, audio=audio, inset=inset, mixer=strips)
+        verified = replace(plan, tracks=tuple(tracks[self.ids[t.index]] for t in plan.tracks if t.selectable))
+        return configuration.apply(verified, self.ids, self.data["preview"], self.data["main"], self.data["audio"])
 
     def settings(self, plan):
-        insets = []
-        if plan.inset:
-            options = asdict(plan.inset)
-            del options["track"]
-            insets.append(dict(clipId=self.ids[plan.inset.track.index], options=options))
-        mixer = {self.ids[t.index]: asdict(strip)
-                 for t, strip in zip(plan.choices("audio"), plan.mixer)}
-        return dict(large=self.ids[plan.display.index], insets=insets, mixer=mixer,
-                    audio=self.ids[plan.audio.index] if plan.audio else "")
+        return configuration.settings(plan, self.ids)
 
     def applied(self, plan):
         self.updated.emit(self.settings(plan))

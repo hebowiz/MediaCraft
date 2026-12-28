@@ -126,14 +126,15 @@ def test_standalone_player(player, qtbot, tmp_path):
     p = p.move(p.clips[2].clip_id, -400*MS, False)
     p = p.set_clips([c for i,c in enumerate(p.clips) if i != 6])
     p = p.edit_chapter(2*SECOND)
-    p = replace(p, preview={"mixer":{p.default_audio:{"mute":True}}, "large":p.clips[2].clip_id})
+    p = replace(p, preview={"mixer":{p.default_audio:{"enabled":True, "mute":True}}, "large":p.clips[2].clip_id})
     out = export(p, tmp_path / "独立 再生.mkv").path
     for s in p.sources:
         s.path.unlink()
     load(out)
     native = b._mpv._player
     plan = ctrl.plan
-    assert plan.reference.default and plan.audio.default and plan.reference == plan.display
+    assert plan.reference.default and plan.audio.default and plan.reference != plan.display
+    assert plan.mixer[0].mute
     assert plan.offset == .4 and b.duration() == 16
     assert [t.start for t in plan.choices("audio")] == [400*MS] + [10400*MS]*3
     assert [t.start for t in plan.choices("video")] == [400*MS, 0, 10400*MS]

@@ -651,6 +651,10 @@ class MainWindow(QMainWindow):
         playback_menu.addSeparator()
         playback_menu.addAction(self.channels.action)
         self._video_menu.addAction(self.channels.action)
+        if not self.preview:
+            for menu in (playback_menu, self._video_menu):
+                menu.addActions(self.channels.commands)
+                menu.aboutToShow.connect(self.channels.update_commands)
         self._panel_menu_action.triggered.connect(self.playlist_action.trigger)
         view_menu.addAction(self.playlist_action)
         view_menu.addSeparator()
@@ -1150,12 +1154,13 @@ class MainWindow(QMainWindow):
         self._sidebar_overlay.setEnabled(not busy)
         self._panel_navigation.stop()
         self.setAcceptDrops(not busy)
-        self.statusBar().showMessage("チャプターを保存中…" if busy else "", 0)
+        message = getattr(self.chapters.session, "message", "チャプターを保存中…")
+        self.statusBar().showMessage(message if busy else "", 0)
         if busy:
             self._hide_thumbnail_preview()
             self._overlay_hide_timer.stop()
             if self.isFullScreen():
-                self._show_toast("チャプターを保存中…")
+                self._show_toast(message)
         elif self.isFullScreen():
             self._show_fullscreen_overlay()
 

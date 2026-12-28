@@ -610,7 +610,7 @@ class Composer(QMainWindow):
                    f"基準映像の長さ　{clock(p.duration)}\n"
                    f"全CHの範囲（基準映像から）　{clock(-p.shift)} ～ {clock(end)}\n"
                    f"MKV全体の長さ　{clock(end+p.shift)}\n\n"
-                   "採用した全CHを個別に保存します。PiPと音声ミキサーの設定は含みません。")
+                   "採用した全CHを個別に保存し、PiPと音声ミキサーを含む再生構成を添付します。")
         confirm = QMessageBox(self)
         confirm.setWindowTitle("MKV出力の確認")
         confirm.setTextFormat(Qt.TextFormat.PlainText)

@@ -9,7 +9,7 @@ import tempfile
 
 from mediacraft.chapters.model import Chapter
 from mediacraft.composer.model import Clip, Project, Source, Track
-from mediacraft.player.channels import Inset, Strip
+from mediacraft.player.configuration import validate_preview
 
 
 def relative(path, folder):
@@ -53,29 +53,6 @@ def read_markers(rows):
     require(len({c.uid for c in items}) == len(items))
     require(all(0 < c.uid < 2**64 and abs(c.start_ns) < 2**63 and isinstance(c.title, str) for c in items))
     return items
-
-
-def validate_preview(data):
-    require(isinstance(data, dict))
-    if not data:
-        return
-    for key in ("large", "audio"):
-        require(isinstance(data[key], str))
-    require(isinstance(data["insets"], list) and len(data["insets"]) <= 1)
-    for row in data["insets"]:
-        require(isinstance(row["clipId"], str))
-        options = row["options"]
-        item = Inset(None, **options)
-        require(item.corner in ("tl", "tr", "bl", "br", "custom")
-                and 0 <= item.x <= 1 and 0 <= item.y <= 1 and 15 <= item.percent <= 55
-                and type(item.border_enabled) is bool and type(item.border_width) is int
-                and 1 <= item.border_width <= 4 and re.fullmatch("#[0-9a-fA-F]{6}", item.border_color))
-    require(isinstance(data["mixer"], dict))
-    for value in data["mixer"].values():
-        strip = Strip(**value)
-        require(all(type(v) is bool for v in (strip.enabled, strip.mute, strip.solo))
-                and type(strip.gain) is int and -60 <= strip.gain <= 12
-                and type(strip.pan) is int and -100 <= strip.pan <= 100)
 
 
 def decode(data, folder):

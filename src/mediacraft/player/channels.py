@@ -29,6 +29,7 @@ class MediaTrack:
     rotation: int = 0
     start: int = 0
     end: int = 0
+    number: int = 0
 
     @property
     def label(self):
@@ -52,7 +53,8 @@ def identify(rows):
             r.get("lang", ""), bool(r.get("default")), bool(r.get("forced")),
             bool(r.get("selected")), allowed, r.get("demux-w", 0), r.get("demux-h", 0),
             r.get("demux-par") or 1, r.get("demux-fps") or 0,
-            r.get("demux-channel-count", 0), r.get("demux-channels", ""), r.get("demux-rotation", 0)))
+            r.get("demux-channel-count", 0), r.get("demux-channels", ""), r.get("demux-rotation", 0),
+            number=r.get("src-id", 0)))
     return tuple(tracks)
 
 
@@ -110,7 +112,7 @@ class Plan:
 
     def matches(self, tracks, origin):
         def signature(items):
-            return [(t.kind, t.id, t.index, t.codec, t.width, t.height, t.channels, t.selectable)
+            return [(t.kind, t.id, t.index, t.number, t.codec, t.width, t.height, t.channels, t.selectable)
                     for t in items if t.kind in ("audio", "video")]
 
         return self.origin == origin and signature(self.tracks) == signature(tracks)

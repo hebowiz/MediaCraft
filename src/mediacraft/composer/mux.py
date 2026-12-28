@@ -393,12 +393,27 @@ def _generate(project, folder, exe, cancel, progress, stack, exporting):
     run([exe, "@" + str(options)], cancel, report)
     progress(80)
     started = monotonic()
+    if exporting:
+        from mediacraft.chapters.service import Tools
+        from mediacraft.player import attachments
+
+        rows = json.loads(run([exe, "-J", dest], cancel))["tracks"]
+        assigned = [dict(clipId=c.clip_id, uid=str(row["properties"]["uid"]))
+                    for c, row in zip(clips, rows, strict=True)]
+        tools = Tools(exe.with_name("mkvextract.exe"), exe.with_name("mkvpropedit.exe"))
+        check(cancel)
+        package = attachments.embed(dest, project, assigned, tools)
+        check(cancel)
     before = identity(dest)
+    if exporting and attachments.stamp(dest) != package.identity:
+        raise ValueError("再生構成の検証後にファイルが変わりました。")
     for clock in times.values():
         clock.file.seek(0)
     tracks, raw, _ = scan(dest, exe, cancel, timing=[
         times[c.clip_id].compare if c.clip_id in times else None for c in clips])
     mapping = verify(project, tracks, aliases)
+    if exporting and assigned != [dict(clipId=r["clipId"], uid=r["uid"]) for r in mapping]:
+        raise ValueError("再生構成を格納した後にTrackUIDが変わりました。")
     expected = tuple(replace(ch, start_ns=ch.start_ns + shift) for ch in project.chapters)
     if read_chapters(dest, exe, cancel, raw) != expected:
         raise ValueError("チャプターの時刻または名前が一致しません。")

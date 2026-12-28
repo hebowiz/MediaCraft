@@ -36,6 +36,7 @@ class PlayerController(QObject):
         self._frame_inspection = False
         self._end_reported = False
 
+        self.check_packages = self.start_pending = False
         self._suspended = False
         self._timer = QTimer(self)
         self._timer.setInterval(100)
@@ -107,8 +108,13 @@ class PlayerController(QObject):
 
         self._set_state(PlaybackState.LOADING)
         try:
-            self._backend.load(media_path, autoplay=autoplay)
-        except BackendError as exc:
+            hold = self.check_packages and media_path.suffix.lower() == ".mkv"
+            if hold:
+                from mediacraft.player.attachments import stamp
+                self.package_identity = stamp(media_path)
+            self._backend.load(media_path, autoplay=autoplay and not hold)
+            self.start_pending = hold
+        except (BackendError, OSError) as exc:
             self._fail(str(exc))
             return False
 
@@ -123,7 +129,26 @@ class PlayerController(QObject):
         self.playback_changed.emit(autoplay)
         return True
 
+    def release_start(self, *, safe=True):
+        if not self.start_pending:
+            return
+        self.start_pending = False
+        if self._state is PlaybackState.PLAYING:
+            if not safe:
+                self._set_state(PlaybackState.PAUSED)
+                self.playback_changed.emit(False)
+                return
+            try:
+                self._backend.play()
+            except BackendError as exc:
+                self._fail(str(exc))
+
     def toggle_play_pause(self) -> None:
+        if self.start_pending:
+            play = self._state is not PlaybackState.PLAYING
+            self._set_state(PlaybackState.PLAYING if play else PlaybackState.PAUSED)
+            self.playback_changed.emit(play)
+            return
         if self._current_file is None:
             return
         try:
@@ -170,6 +195,7 @@ class PlayerController(QObject):
             except BackendError as exc:
                 self._fail(str(exc))
                 return False
+        self.start_pending = False
         self._current_file = None
         self._position = 0.0
         self._duration = 0.0
@@ -336,6 +362,8 @@ class PlayerController(QObject):
         self._position = position
         self._duration = duration
         self.position_changed.emit(position, duration)
+        if self.start_pending or self._suspended:
+            return
         if frame_number is None and frame_rate > 0:
             frame_number = max(0, round(position * frame_rate))
         self._frame_number = frame_number if frame_number is not None else -1
