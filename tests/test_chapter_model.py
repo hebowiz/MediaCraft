@@ -64,3 +64,40 @@ def test_reject_editions():
         xml_format.parse(XML.replace(b"</Chapters>", b"<EditionEntry/></Chapters>"))
     with pytest.raises(ValueError):
         xml_format.parse(XML.replace(b"<ChapterAtom>", b"<EditionFlagOrdered>1</EditionFlagOrdered><ChapterAtom>"))
+
+
+def test_first_split_covers_intro_and_selects_requested_position():
+    model = ChapterModel()
+    duration = 600 * SECOND
+    with pytest.raises(ValueError):
+        model.put(duration, duration)
+    assert not model.items and not model.dirty
+    assert model.put(180 * SECOND, duration) == 1
+    assert model.dirty and not model.saved
+    assert model.current(0) == model.current(180 * SECOND - 1) == 0
+    assert model.current(180 * SECOND) == 1
+    assert model.put(180 * SECOND, duration) == 1
+    assert model.put(420 * SECOND, duration) == 2
+    assert [(c.start_ns, c.title) for c in model.items] == [
+        (0, "Chapter 01"), (180 * SECOND, "Chapter 02"), (420 * SECOND, "Chapter 03")
+    ]
+    assert len({c.uid for c in model.items}) == 3
+
+
+def test_initial_zero_and_later_single_row_deletion():
+    model = ChapterModel()
+    assert model.put(0, SECOND) == 0
+    assert len(model.items) == 1 and model.items[0].title == "Chapter 01"
+    model.items = ()
+    assert model.put(500_000_000, SECOND) == 0
+    assert [c.start_ns for c in model.items] == [500_000_000]
+
+
+def test_existing_chapters_never_get_an_automatic_intro():
+    existing = Chapter(7, SECOND, "本編")
+    model = ChapterModel((existing,))
+    assert model.put(2 * SECOND, 3 * SECOND) == 1
+    assert model.items[0] == existing and model.current(0) == -1
+    model.items = ()
+    assert model.put(2 * SECOND, 3 * SECOND) == 0
+    assert model.items[0].start_ns == 2 * SECOND

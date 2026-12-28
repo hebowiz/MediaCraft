@@ -10,6 +10,7 @@ class FullscreenOverlay(QWidget):
         flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
         super().__init__(parent, flags)
         self.setObjectName("fullscreenOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet("#fullscreenOverlay { background-color: transparent; }")
 
@@ -58,3 +59,29 @@ class FullscreenOverlay(QWidget):
         painter.fillRect(self.rect(), QColor(18, 20, 24, 190))
         painter.end()
         super().paintEvent(event)
+
+
+class FullscreenSidebar(QWidget):
+    """Host the original tabs above native video in an owned tool window."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        # The lists paint opaque backgrounds, so blend the whole tool window.
+        self.setWindowOpacity(0.93)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._normal_width = 280
+
+    def attach(self, sidebar: QWidget) -> None:
+        if sidebar.isVisible():
+            self._normal_width = sidebar.width()
+        self._layout.addWidget(sidebar)
+        sidebar.show()
+
+    def update_position(self, host: QWidget, bar_height: int) -> None:
+        origin = host.mapToGlobal(QPoint(0, 0))
+        width = min(self._normal_width, max(280, host.width() // 2))
+        self.setGeometry(origin.x() + host.width() - width, origin.y(),
+                         width, max(1, host.height() - bar_height))

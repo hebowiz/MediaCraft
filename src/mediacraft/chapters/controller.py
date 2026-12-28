@@ -26,7 +26,6 @@ class ChapterController(QObject):
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
-        self.panel.jump.connect(self.jump)
         self.panel.add.clicked.connect(self.add)
         self.panel.retime.clicked.connect(self.move)
         self.panel.edit.clicked.connect(self.edit)
@@ -79,6 +78,8 @@ class ChapterController(QObject):
 
     def update_position(self, seconds: float, duration: float):
         if self.pending:
+            if self.window.channels.pending:
+                return
             try:
                 rows = self.backend.chapters()
                 if rows is None:
@@ -96,7 +97,8 @@ class ChapterController(QObject):
             path = self.path
             if path.suffix.lower() != ".mkv":
                 self.render("読み取り専用" if items else "チャプターなし")
-            elif not self.backend.zero_origin() or duration <= 0:
+            elif (self.window.channels.failed or not self.backend.zero_origin() or duration <= 0
+                  or (self.window.channels.plan and self.window.channels.plan.offset)):
                 self.render("読み取り専用：時刻原点または総時間が未確定です。")
             else:
                 self.render("MKVを確認中…")
@@ -205,9 +207,12 @@ class ChapterController(QObject):
         if self.model.dirty and self.confirm("未保存のチャプター変更を破棄しますか？"):
             self.revert()
 
-    def jump(self, index: int):
-        if 0 <= index < len(self.model.items):
-            self.player.seek_absolute(self.model.items[index].start_ns / SECOND)
+    def jump(self, index: int) -> float | None:
+        if not self.session and 0 <= index < len(self.model.items):
+            target = self.model.items[index].start_ns / SECOND
+            if self.player.seek_absolute(target):
+                return target
+        return None
 
     def navigate(self, forward: bool):
         if self.model.items:
@@ -217,16 +222,15 @@ class ChapterController(QObject):
                 self.player.seek_absolute(item.start_ns / SECOND)
 
     def revert(self):
+        self.model = ChapterModel(self.model.saved)
         if self.unknown:
-            self.model.items = self.model.saved
             self.render("再読み込み中…")
             self.window._load_file(str(self.path), autoplay=False)
         else:
-            self.model.items = self.model.saved
             self.render()
 
     def allow_change(self, action) -> bool:
-        if self.session or self.prompting:
+        if self.session or self.prompting or self.window.channels.busy:
             return False
         if not self.model.dirty:
             return True
@@ -247,7 +251,7 @@ class ChapterController(QObject):
         if choice == buttons.Save:
             self.save(action)
         elif choice == buttons.Discard:
-            self.model.items = self.model.saved
+            self.model = ChapterModel(self.model.saved)
             self.render()
             return True
         return False
@@ -255,7 +259,7 @@ class ChapterController(QObject):
     def save(self, continuation=None):
         from mediacraft.chapters.save_session import SaveSession
 
-        if self.session or self.unknown or not self.snapshot or not self.model.dirty:
+        if self.session or self.window.channels.busy or self.unknown or not self.snapshot or not self.model.dirty:
             return
         if (self.window._frame_controller.stepping or self.slider.isSliderDown()
                 or self.backend.settled_position() is None):

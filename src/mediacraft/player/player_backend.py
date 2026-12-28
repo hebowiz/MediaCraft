@@ -21,6 +21,13 @@ class PlayerBackend(ABC):
     def media_released(self) -> bool:
         return True
 
+    def channel_info(self):
+        """Optional capability. Return track-list and mpv origin, or None."""
+        return None
+
+    def apply_channels(self, plan):
+        raise BackendError("この再生方式ではマルチCHを利用できません。")
+
     def tracks(self) -> dict:
         return {}
 

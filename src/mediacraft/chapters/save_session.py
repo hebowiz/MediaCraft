@@ -51,6 +51,7 @@ class SaveSession(QObject):
                     or round(self.backend.duration() * SECOND) != self.source.duration):
                 raise ValueError("保存対象の再生情報が一致しません。")
             self.tracks = self.backend.tracks()
+            self.channels = self.window.channels.plan
             self.playing = not self.backend.is_paused() and not self.backend.has_ended()
             self.position = self.backend.settled_position()
             if self.position is None:
@@ -87,7 +88,11 @@ class SaveSession(QObject):
             position = self.backend.settled_position()
             if not self.backend.ready() or position is None:
                 return
-            if self.phase == "load":
+            if self.phase == "load" and self.channels:
+                self.timer.stop()
+                self.chapters.worker(lambda: self.backend.apply_channels(self.channels), self._configured)
+                return
+            if self.phase in ("load", "configured"):
                 self.backend.restore_tracks(self.tracks)
                 self.backend.set_speed(self.player.speed)
                 self.backend.set_volume(self.player.volume)
@@ -114,6 +119,13 @@ class SaveSession(QObject):
                 return
             self.restore_error = str(exc)
         self._finish()
+
+    def _configured(self, error):
+        if error:
+            self.restore_error = str(error)
+            self._finish()
+        else:
+            self._wait("configured")
 
     def _written(self, result):
         self.result = result

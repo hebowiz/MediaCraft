@@ -42,6 +42,8 @@ class Chapter:
 class ChapterModel:
     def __init__(self, items: tuple[Chapter, ...] = ()):
         self.items = self.saved = items
+        # An empty list after a manual deletion is not a new recording.
+        self._first_add = not items
 
     @property
     def dirty(self) -> bool:
@@ -71,11 +73,13 @@ class ChapterModel:
             duplicate = next((i for i, c in enumerate(items) if c.start_ns // MS == ns // MS), None)
             if duplicate is not None:
                 return duplicate
+            if self._first_add and ns >= MS:
+                items.append(Chapter(new_uid(set()), 0, "Chapter 01"))
             names = {c.title for c in items}
             n = len(items) + 1
             while f"Chapter {n:02}" in names:
                 n += 1
-            uid = new_uid({c.uid for c in self.items + self.saved})
+            uid = new_uid({c.uid for c in items} | {c.uid for c in self.saved})
             item = Chapter(uid, ns, f"Chapter {n:02}")
         else:
             old = items.pop(row)
@@ -84,6 +88,7 @@ class ChapterModel:
         items.sort(key=lambda c: c.start_ns)
         self.validate(tuple(items), duration)
         self.items = tuple(items)
+        self._first_add = False
         return items.index(item)
 
     def current(self, ns: int) -> int:

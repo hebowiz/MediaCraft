@@ -225,6 +225,11 @@ class WindowsMediaBackend(PlayerBackend):
                 pass
         return self._duration
 
+    def settled_position(self) -> float | None:
+        # WMP accepts play() before the first frame and can still fail to open.
+        position = self.position()
+        return None if self._play_requested and not self._was_playing else position
+
     def is_paused(self) -> bool:
         return not self._play_requested
 

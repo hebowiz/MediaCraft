@@ -1,7 +1,8 @@
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QEvent, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QCursor,
     QDragEnterEvent,
     QDropEvent,
     QImage,
@@ -42,8 +43,40 @@ class ArtworkLabel(QLabel):
         )
 
 
+class _WindowsMediaMouseFilter(QAbstractNativeEventFilter):
+    """The WMP renderer receives these messages instead of its Qt parent."""
+
+    def __init__(self, video):
+        super().__init__()
+        import ctypes
+        from ctypes import wintypes
+
+        self.video = video
+        self._msg = wintypes.MSG
+        self._hwnd = wintypes.HWND
+        self._user32 = ctypes.WinDLL("user32")
+        self._handle = wintypes.HWND(video.winId())
+
+    def nativeEventFilter(self, event_type, message):
+        if event_type != b"windows_generic_MSG":
+            return False
+        msg = self._msg.from_address(int(message))
+        if msg.message not in (0x0200, 0x0205):  # WM_MOUSEMOVE, WM_RBUTTONUP
+            return False
+        child = self._hwnd(msg.hWnd)
+        if not self._user32.IsChild(self._handle, child):
+            return False
+        if msg.message == 0x0205:
+            self.video.menu_requested.emit(QCursor.pos())
+        else:
+            self.video.native_mouse_moved.emit()
+        return False
+
+
 class VideoWidget(QFrame):
     files_dropped = Signal(list)
+    menu_requested = Signal(QPoint)
+    native_mouse_moved = Signal()
     clicked = Signal()
     double_clicked = Signal()
     volume_wheel = Signal(int)
@@ -53,6 +86,8 @@ class VideoWidget(QFrame):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(lambda pos: self.menu_requested.emit(self.mapToGlobal(pos)))
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
         self.setObjectName("videoWidget")
@@ -110,16 +145,36 @@ class VideoWidget(QFrame):
         self._click_timer.setInterval(QApplication.doubleClickInterval() + 50)
         self._click_timer.timeout.connect(self.clicked.emit)
         self._windows_media_control = None
+        self._media_mouse_filter = None
 
     def windows_media_control(self):
         if self._windows_media_control is None:
             from PySide6.QtAxContainer import QAxWidget
 
             control = QAxWidget("WMPlayer.OCX", self)
+            self._media_mouse_filter = _WindowsMediaMouseFilter(self)
+            control.installEventFilter(self)
             control.setGeometry(self.rect())
             control.hide()
             self._windows_media_control = control
         return self._windows_media_control
+
+    def eventFilter(self, watched, event):
+        if watched is self._windows_media_control:
+            if event.type() == QEvent.Type.Show:
+                QApplication.instance().installNativeEventFilter(self._media_mouse_filter)
+            elif event.type() == QEvent.Type.Hide:
+                QApplication.instance().removeNativeEventFilter(self._media_mouse_filter)
+        return super().eventFilter(watched, event)
+
+    def sync_native_size(self) -> None:
+        # Equal logical resolutions at different DPIs need not trigger a
+        # QWidget resize. Reconcile only native children left at the old scale.
+        for widget in (self, self._windows_media_control):
+            if widget is not None and widget.isVisible():
+                handle = widget.windowHandle()
+                if handle is not None and handle.size() != widget.size():
+                    handle.resize(widget.size())
 
     def set_media_loaded(self, loaded: bool) -> None:
         self._audio_panel.hide()

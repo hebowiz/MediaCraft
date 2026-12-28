@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHeaderView,
+    QLabel,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -77,6 +78,7 @@ class ShortcutDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(QLabel("マルチCHは「再生」メニューまたは映像の右クリックから開けます。"))
         layout.addWidget(buttons)
 
     @staticmethod

@@ -255,8 +255,9 @@ def test_fullscreen_uses_mouse_activated_overlay(qtbot, tmp_path) -> None:
     assert not window.menuBar().isVisible()
     assert not window.statusBar().isVisible()
     assert not window.playlist_panel.isVisible()
-    assert not window.playlist_action.isEnabled()
-    assert not window._shortcut_by_key["Ctrl+L"].isEnabled()
+    assert window.playlist_action.isEnabled()
+    assert window._shortcut_by_key["Ctrl+L"].isEnabled()
+    assert not window.playlist_action.isChecked()
     assert window.control_bar.parentWidget() is window._fullscreen_overlay
     assert window.control_bar.fullscreen_button.size() == button_size
     assert window._fullscreen_overlay.width() == window.width()
@@ -275,7 +276,12 @@ def test_fullscreen_uses_mouse_activated_overlay(qtbot, tmp_path) -> None:
     )
     assert window.playlist_action.isChecked()
     assert window._playlist_was_visible
-
+    assert window.playlist_panel.isVisible()
+    window._hide_fullscreen_overlay()
+    assert window.playlist_panel.isVisible()
+    assert window.cursor().shape() is not Qt.CursorShape.BlankCursor
+    qtbot.keyClick(window, Qt.Key.Key_L, modifier=Qt.KeyboardModifier.ControlModifier)
+    assert not window.playlist_panel.isVisible()
     window._hide_fullscreen_overlay()
     assert not window._fullscreen_overlay.isVisible()
     assert window.cursor().shape() is Qt.CursorShape.BlankCursor
@@ -381,7 +387,9 @@ def test_fullscreen_preserves_hidden_playlist_and_reenables_toggle(qtbot) -> Non
 
     window.toggle_fullscreen()
     qtbot.waitUntil(window.isFullScreen)
-    assert not window._shortcut_by_key["Ctrl+L"].isEnabled()
+    assert window._shortcut_by_key["Ctrl+L"].isEnabled()
+    window.playlist_action.trigger()
+    assert window.playlist_panel.isVisible()
 
     window.leave_fullscreen()
     qtbot.waitUntil(lambda: not window.isFullScreen())

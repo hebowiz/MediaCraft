@@ -3,6 +3,7 @@ import logging
 import os
 from pathlib import Path
 import sys
+import time
 from types import ModuleType
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +26,7 @@ class MpvBackend(PlayerBackend):
         self._untracked_load = False
         self._starting_id: int | None = None
         self._loaded_id: int | None = None
+        self._plan = None
 
     def initialize(self, window_id: int) -> None:
         if self._player is not None:
@@ -56,6 +58,14 @@ class MpvBackend(PlayerBackend):
     def load(self, path: Path, *, autoplay: bool = True) -> None:
         player = self._require_player()
         try:
+            if self._plan is not None:
+                player.command("stop")
+                player.lavfi_complex = ""
+                player.end = "none"
+                player.vid = player.aid = "auto"
+                player.hwdec = "auto-safe"
+                player.hr_seek_demuxer_offset = 0
+                self._plan = None
             if not autoplay:
                 player.pause = True
             result = player.command("loadfile", str(path), "replace")
@@ -84,6 +94,96 @@ class MpvBackend(PlayerBackend):
     def media_released(self) -> bool:
         return self._player.idle_active is True and self._player.path is None
 
+    def channel_info(self):
+        if not self.ready() or self._untracked_load:
+            return None
+        p = self._require_player()
+        rows = p.track_list or ()
+        if not any(sum(r["type"] == kind for r in rows) > 1 for kind in ("audio", "video")):
+            return None
+        return rows, round(p.demuxer_start_time * 1_000_000_000)
+
+    def apply_channels(self, plan):
+        from mediacraft.player.channels import graph, identify
+
+        p = self._require_player()
+        previous = self._plan
+        if previous is None:
+            # Session ids may be reused after a chapter-save reload.
+            info = self.channel_info()
+            if not info or not plan.matches(identify(info[0]), info[1]):
+                raise BackendError("再読み込み後のトラック構成が一致しません。")
+        saved = self.tracks()
+        pos, paused = p.time_pos or 0, p.pause
+        old_graph = graph(previous) if previous else ""
+        new_graph = graph(plan)
+        if plan.reference and (plan.duration <= 0 or plan.offset < 0):
+            raise BackendError("基準映像の範囲を確認できません。")
+
+        def configure(target, filters, vid, aid):
+            p.end = target.absolute(target.duration) if target and target.reference else "none"
+            active = p.lavfi_complex or ""
+            # Different video keyframe positions can otherwise cause a
+            # seek to land on the next GOP of the reference track.
+            p.hr_seek_demuxer_offset = target.preroll if "[vo]" in filters else 0
+            p.hwdec = "no" if "[vo]" in filters else "auto-safe"
+            if active != filters:
+                p.lavfi_complex = filters
+            for name, value, output in (("vid", vid, "[vo]"), ("aid", aid, "[ao]")):
+                if output not in filters and value is not None and getattr(p, name) != value:
+                    # Graph outputs mask the previous option. Setting the same
+                    # id again is a no-op in mpv even after the decoder detached.
+                    if output in active:
+                        setattr(p, name, "no")
+                    setattr(p, name, value)
+            dest = target.absolute(pos - target.offset) if target else pos
+            p.command("seek", dest, "absolute", "exact")
+            expected = {(t.kind, t.id) for t in (target.reference, target.display, target.audio)
+                        if t} if target else set()
+            if target and target.inset:
+                expected.add(("video", target.inset.track.id))
+            if "[ao]" in filters:
+                expected.update(("audio", t.id) for t in target.choices("audio"))
+            deadline = time.monotonic() + 5
+            selected = set()
+            while time.monotonic() < deadline:
+                time.sleep(.02)
+                if not p.seeking and p.time_pos is not None:
+                    selected = {(r["type"], r["id"]) for r in p.track_list if r["selected"]}
+                    if expected <= selected and (p.lavfi_complex or "") == filters:
+                        return
+            logger.warning("CH connection failed: expected=%s selected=%s seeking=%s aid=%s vid=%s",
+                           expected, selected, p.seeking, p.aid, p.vid)
+            raise BackendError("CHの接続またはシークに失敗しました。")
+
+        vid = plan.display.id if plan.display else None
+        aid = plan.audio.id if plan.audio else None
+        try:
+            if (previous is None and not new_graph and (not vid or saved["vid"] == vid)
+                    and (not aid or saved["aid"] == aid) and pos >= plan.offset
+                    and (not plan.reference or pos < plan.offset + plan.duration)):
+                if plan.reference:
+                    p.end = plan.absolute(plan.duration)
+            else:
+                p.pause = True
+                configure(plan, new_graph, vid, aid)
+            self._plan = plan
+        except Exception as exc:
+            try:
+                configure(previous, old_graph, saved["vid"], saved["aid"])
+            except Exception as rollback:
+                raise BackendError(f"CHを復元できません。再度開いてください。{rollback}") from exc
+            raise BackendError(f"変更を取り消しました。{exc}") from exc
+        finally:
+            if p.pause != paused:
+                p.pause = paused
+
+    def _relative(self, seconds):
+        return self._plan.relative(seconds) if self._plan else seconds
+
+    def _absolute(self, seconds):
+        return self._plan.absolute(seconds) if self._plan else max(0., seconds)
+
     def tracks(self) -> dict:
         return {key: getattr(self._player, key) for key in ("aid", "sid", "vid")}
 
@@ -103,7 +203,7 @@ class MpvBackend(PlayerBackend):
             if self.ready() and self._player.seeking is False:
                 value = self._player.time_pos
                 if value is not None and self._player.seeking is False:
-                    return float(value)
+                    return self._relative(float(value))
         except Exception:
             pass
         return None
@@ -116,7 +216,12 @@ class MpvBackend(PlayerBackend):
             return []
         if not self.ready():
             return None
-        return self._perform("チャプターを取得できません", lambda p: p.chapter_list or [])
+        rows = self._perform("チャプターを取得できません", lambda p: p.chapter_list or [])
+        if self._plan and self._plan.reference:
+            offset = self._plan.offset
+            return [dict(row, time=row["time"] - offset) for row in rows
+                    if offset <= row["time"] < offset + self._plan.duration]
+        return rows
 
     def current_chapter(self) -> int | None:
         try:
@@ -133,7 +238,7 @@ class MpvBackend(PlayerBackend):
     def stop(self) -> None:
         def stop_player(player: Any) -> None:
             player.pause = True
-            player.command("seek", 0, "absolute", "exact")
+            player.command("seek", self._absolute(0), "absolute", "exact")
 
         self._perform("停止できませんでした", stop_player)
 
@@ -148,10 +253,12 @@ class MpvBackend(PlayerBackend):
     def seek_absolute(self, seconds: float) -> None:
         self._perform(
             "シークできませんでした",
-            lambda player: player.command("seek", max(0.0, seconds), "absolute", "exact"),
+            lambda player: player.command("seek", self._absolute(seconds), "absolute", "exact"),
         )
 
     def seek_relative(self, seconds: float) -> None:
+        if self._plan and self._plan.reference:
+            return self.seek_absolute(self.position() + seconds)
         self._perform(
             "シークできませんでした",
             lambda player: player.command("seek", seconds, "relative", "exact"),
@@ -172,8 +279,8 @@ class MpvBackend(PlayerBackend):
                 player.ab_loop_b = "no"
                 player.ab_loop_a = "no"
                 return
-            player.ab_loop_a = max(0.0, start)
-            player.ab_loop_b = max(0.0, end)
+            player.ab_loop_a = self._absolute(start)
+            player.ab_loop_b = self._absolute(end)
 
         self._perform("A-Bリピートを変更できませんでした", update_loop)
 
@@ -194,9 +301,11 @@ class MpvBackend(PlayerBackend):
         )
 
     def position(self) -> float:
-        return self._number_property("time_pos")
+        return self._relative(self._number_property("time_pos"))
 
     def duration(self) -> float:
+        if self._plan and self._plan.reference:
+            return self._plan.duration
         return self._number_property("duration")
 
     def is_paused(self) -> bool:
@@ -207,6 +316,8 @@ class MpvBackend(PlayerBackend):
             return True
 
     def estimated_frame_number(self) -> int | None:
+        if self._plan and self._plan.reference:
+            return None
         player = self._require_player()
         try:
             value = player.estimated_frame_number
@@ -215,6 +326,8 @@ class MpvBackend(PlayerBackend):
             return None
 
     def frame_rate(self) -> float:
+        if self._plan and self._plan.reference:
+            return self._plan.reference.fps
         container_fps = self._number_property("container_fps")
         if container_fps > 0:
             return container_fps

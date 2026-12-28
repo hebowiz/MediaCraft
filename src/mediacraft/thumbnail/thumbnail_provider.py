@@ -25,12 +25,22 @@ def frame_to_image(frame, width: int) -> QImage:
     ).copy()
 
 
+def seek_preview(container, stream, timestamp, index, start, time_base):
+    if index is None:
+        container.seek(max(0, int(timestamp * time_base)), backward=True)
+    else:
+        # Global seeks may skip the reference track's last usable keyframe.
+        container.seek(int((timestamp + start) / stream.time_base), backward=True, stream=stream)
+
+
 class ThumbnailTaskSignals(QObject):
     finished = Signal(str, int, int, float, object)
     cancelled = Signal()
 
 
 class ThumbnailTask(QRunnable):
+    source = (None, 0.)
+
     def __init__(
         self,
         path: str,
@@ -70,11 +80,10 @@ class ThumbnailTask(QRunnable):
             with av.open(self.path) as container:
                 if self._stop_if_cancelled():
                     return
-                stream = next(item for item in container.streams if item.type == "video")
-                container.seek(
-                    max(0, int(self.timestamp * av.time_base)),
-                    backward=True,
-                )
+                index, start = self.source
+                stream = next(item for item in container.streams if item.type == "video"
+                              and (index is None or index == item.index))
+                seek_preview(container, stream, self.timestamp, index, start, av.time_base)
                 selected = None
                 for frame in container.decode(stream):
                     if self._stop_if_cancelled():
@@ -82,7 +91,7 @@ class ThumbnailTask(QRunnable):
                     selected = frame
                     frame_time = frame.time
                     if frame_time is not None:
-                        actual_timestamp = float(frame_time)
+                        actual_timestamp = float(frame_time) - start
                         if actual_timestamp >= self.timestamp:
                             break
                 if selected is not None and selected.width > 0 and selected.height > 0:
@@ -109,6 +118,7 @@ class ThumbnailPreloadSignals(QObject):
 
 class ThumbnailPreloadTask(QRunnable):
     INITIAL_ANCHORS = 40
+    source = (None, 0.)
 
     def __init__(
         self,
@@ -137,14 +147,13 @@ class ThumbnailPreloadTask(QRunnable):
 
         try:
             with av.open(self.path) as container:
-                stream = next(item for item in container.streams if item.type == "video")
+                index, start = self.source
+                stream = next(item for item in container.streams if item.type == "video"
+                              and (index is None or index == item.index))
                 for timestamp in self._target_times():
                     if self._cancelled.is_set():
                         break
-                    container.seek(
-                        max(0, int(timestamp * av.time_base)),
-                        backward=True,
-                    )
+                    seek_preview(container, stream, timestamp, index, start, av.time_base)
                     # Coarse previews favor speed: use the first decodable
                     # frame at the keyframe reached by the backward seek.
                     selected = next(container.decode(stream), None)
@@ -153,7 +162,7 @@ class ThumbnailPreloadTask(QRunnable):
                         break
                     if selected is not None:
                         if selected.time is not None:
-                            actual_timestamp = float(selected.time)
+                            actual_timestamp = float(selected.time) - start
                         image = frame_to_image(selected, self.width)
                         if not image.isNull():
                             self.signals.thumbnail_ready.emit(
@@ -216,6 +225,7 @@ class ThumbnailProvider(QObject):
         self._tasks: set[ThumbnailTask] = set()
         self._pending_keys: set[int] = set()
         self._path: str | None = None
+        self._source = (None, 0.)
         self._generation = 0
         self._preload_task: ThumbnailPreloadTask | None = None
         self._preload_started = False
@@ -226,10 +236,11 @@ class ThumbnailProvider(QObject):
     def media_path(self) -> str | None:
         return self._path
 
-    def set_media(self, path: str | None) -> None:
+    def set_media(self, path: str | None, index=None, start=0.) -> None:
         resolved = str(Path(path).resolve()) if path else None
-        if resolved == self._path:
+        if resolved == self._path and self._source == (index, start):
             return
+        self._source = (index, start)
         self._generation += 1
         self._path = resolved
         self._decoding_supported = resolved is None or not is_amv4(resolved)
@@ -276,6 +287,7 @@ class ThumbnailProvider(QObject):
             key * self._interval,
             self._width,
         )
+        task.source = self._source
         self._tasks.add(task)
         self._pending_keys.add(key)
         task.signals.finished.connect(
@@ -328,6 +340,7 @@ class ThumbnailProvider(QObject):
             interval,
             160,
         )
+        task.source = self._source
         self._preload_task = task
         task.signals.thumbnail_ready.connect(self._preload_thumbnail_ready)
         task.signals.finished.connect(

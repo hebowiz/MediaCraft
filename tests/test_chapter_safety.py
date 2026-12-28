@@ -264,3 +264,57 @@ def test_editor_does_not_trigger_global_shortcuts(edited, qtbot):
     assert len(ctrl.model.items) == 1 and ctrl.model.items[0].title == "A B S"
     assert ctrl.model.items[0].start_ns == 1_250_000_000
     assert ctrl.backend.position() == 4 and window._ab_repeat_controller.point_a is None
+
+
+def test_discard_restores_first_split_and_intro_repeat(edited):
+    window, ctrl, *_ = edited
+    ctrl.revert()
+    ctrl.player.seek_absolute(30)
+    ctrl.add()
+    assert ctrl.panel.listing.currentRow() == 1
+    ctrl.panel.listing.setCurrentRow(0)
+    ctrl.repeat()
+    repeat = window._ab_repeat_controller
+    assert repeat.enabled and (repeat.point_a, repeat.point_b) == (0, 30)
+    ctrl.remove()
+    ctrl.player.seek_absolute(45)
+    ctrl.add()
+    assert [item.start_ns for item in ctrl.model.items] == [30 * SECOND, 45 * SECOND]
+
+
+def test_fullscreen_preserves_edits_and_cancelled_playlist_play(edited, qtbot, monkeypatch):
+    window, ctrl, paths, writes, warnings = edited
+    window._set_playlist_visible(True)
+    window.sidebar.setCurrentWidget(ctrl.panel)
+    ctrl.player.seek_absolute(10)
+    ctrl.panel.add.click()
+    unsaved = ctrl.model.items
+    window.toggle_fullscreen()
+    qtbot.waitUntil(window._fullscreen_overlay.isVisible)
+    assert not window.sidebar.isVisible()
+    window.playlist_action.trigger()
+    assert ctrl.panel.isVisible() and ctrl.panel.listing.currentRow() == 1
+    assert ctrl.model.items == unsaved and ctrl.model.dirty
+    ctrl.panel.remove.click()
+    assert ctrl.panel.isVisible() and len(ctrl.model.items) == 1
+    ctrl.panel.add.click()
+    ctrl.player.seek_absolute(15)
+    ctrl.panel.retime.click()
+    assert ctrl.panel.isVisible() and ctrl.model.items[1].start_ns == 15 * SECOND
+    window.sidebar.setCurrentWidget(window.playlist_panel)
+    window.playlist_panel.play_requested.emit(1)
+    assert ctrl.path == paths[0] and ctrl.model.dirty and window.sidebar.isVisible()
+    window.sidebar.setCurrentWidget(ctrl.panel)
+    saved = ctrl.model.items
+    window.leave_fullscreen()
+    assert ctrl.model.items == saved and ctrl.model.dirty and ctrl.panel.isVisible()
+    assert ctrl.backend.position() == 15 and not ctrl.backend.is_paused()
+    window.toggle_fullscreen()
+    window.playlist_action.trigger()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: Button.Yes)
+    ctrl.panel.save.click()
+    assert ctrl.session and not ctrl.panel.isEnabled()
+    qtbot.waitUntil(lambda: ctrl.session is None)
+    assert len(writes) == 1 and not warnings
+    assert ctrl.panel.isVisible() and ctrl.panel.isEnabled() and ctrl.model.items == saved
+    assert not ctrl.model.dirty and window.isFullScreen()

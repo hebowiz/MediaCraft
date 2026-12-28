@@ -44,6 +44,12 @@ class AdaptiveBackend(PlayerBackend):
     def media_released(self) -> bool:
         return self._active.media_released()
 
+    def channel_info(self):
+        return self._active.channel_info()
+
+    def apply_channels(self, plan):
+        self._active.apply_channels(plan)
+
     def tracks(self) -> dict:
         return self._active.tracks()
 

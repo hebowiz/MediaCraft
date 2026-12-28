@@ -182,19 +182,20 @@ class PlayerController(QObject):
         self._set_state(PlaybackState.NO_MEDIA)
         return True
 
-    def seek_absolute(self, seconds: float, *, user_initiated: bool = True) -> None:
+    def seek_absolute(self, seconds: float, *, user_initiated: bool = True) -> bool:
         if self._current_file is None:
-            return
+            return False
         try:
             self._backend.seek_absolute(seconds)
             self._end_reported = False
         except BackendError as exc:
             self._fail(str(exc))
-            return
+            return False
         self._position = max(0.0, min(self._duration, seconds)) if self._duration > 0 else max(0.0, seconds)
         if user_initiated:
             self.manual_navigation_started.emit()
         self.position_changed.emit(self._position, self._duration)
+        return True
 
     def seek_relative(self, seconds: float) -> None:
         if self._current_file is None:

@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import (
@@ -9,6 +10,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QImage,
     QKeySequence,
+    QMoveEvent,
     QResizeEvent,
     QShortcut,
     QShowEvent,
@@ -29,12 +31,13 @@ from PySide6.QtWidgets import (
 
 from mediacraft.app.settings import AppSettings
 from mediacraft.chapters.controller import ChapterController
+from mediacraft.player.channel_controller import ChannelController
 from mediacraft.ui.chapter_panel import ChapterPanel
 from mediacraft.frame.frame_controller import FrameController
 from mediacraft.frame.media_probe import MediaProbe
 from mediacraft.media.audio_metadata import AudioMetadata, AudioMetadataProbe
 from mediacraft.player.adaptive_backend import AdaptiveBackend
-from mediacraft.player.player_backend import PlayerBackend
+from mediacraft.player.player_backend import BackendError, PlayerBackend
 from mediacraft.player.player_controller import PlayerController
 from mediacraft.player.playback_state import PlaybackState
 from mediacraft.playlist.playlist_controller import PlaylistController
@@ -43,7 +46,7 @@ from mediacraft.repeat.ab_repeat_controller import ABRepeatController
 from mediacraft.screenshot.file_naming import build_screenshot_path
 from mediacraft.thumbnail.thumbnail_provider import ThumbnailProvider
 from mediacraft.ui.control_bar import ControlBar
-from mediacraft.ui.fullscreen_overlay import FullscreenOverlay
+from mediacraft.ui.fullscreen_overlay import FullscreenOverlay, FullscreenSidebar
 from mediacraft.ui.playlist_panel import PlaylistPanel
 from mediacraft.ui.settings_dialog import SettingsDialog
 from mediacraft.ui.shortcut_dialog import ShortcutDialog, ShortcutHelpEntry
@@ -114,6 +117,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setMinimumWidth(260)
         self.sidebar.addTab(self.playlist_panel, "プレイリスト")
         self.sidebar.addTab(self.chapter_panel, "チャプター")
+        self.channels = ChannelController(self)
         self.chapters = ChapterController(self)
         self._playlist_controller.allow_change = self.chapters.allow_change
         slider = self.control_bar.seek_slider
@@ -137,6 +141,14 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self._fullscreen_overlay = FullscreenOverlay(self)
+        self._sidebar_overlay = FullscreenSidebar(self)
+        self._normal_splitter_state = None
+        self._was_maximized = False
+        self._panel_navigation = QTimer(self)
+        self._panel_navigation.setInterval(50)
+        self._panel_navigation.timeout.connect(self._check_panel_navigation)
+        self._panel_target: float | None = None
+        self._panel_started = 0.0
         self._toast = ToastNotification(self)
         self._thumbnail_preview = ThumbnailPreview()
         self._thumbnail_timer = QTimer(self)
@@ -172,9 +184,12 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self.chapters.allow_change(self.close):
             event.ignore()
+            if self.channels.busy:
+                self.channels.close_requested = True
             if self.chapters.session:
                 self.statusBar().showMessage("保存中です。完了までお待ちください。")
             return
+        self.channels.reset()
         self.chapters.generation += 1
         self.chapters.pool.clear()
         app = QApplication.instance()
@@ -184,6 +199,8 @@ class MainWindow(QMainWindow):
         self._shell_open_timer.stop()
         self._thumbnail_timer.stop()
         self._thumbnail_preview.close()
+        self._panel_navigation.stop()
+        self._sidebar_overlay.hide()
         self._fullscreen_overlay.hide()
         self._set_fullscreen_cursor_hidden(False)
         self._toast.stop()
@@ -197,8 +214,32 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        if self.isFullScreen() and self._fullscreen_overlay.isVisible():
+        self._position_overlays()
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        super().moveEvent(event)
+        self._position_overlays()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            # Wait for any intermediate states during showFullScreen to settle.
+            QTimer.singleShot(0, self, self._restore_if_windowed)
+
+    def _restore_if_windowed(self) -> None:
+        if not self.isMinimized() and not self.isFullScreen() and self._normal_splitter_state is not None:
+            self._leave_fullscreen()
+
+    def _display_scale_changed(self) -> None:
+        if self.isFullScreen() and not self.isMinimized():
+            self.video_widget.sync_native_size()
+            self._position_overlays()
+
+    def _position_overlays(self) -> None:
+        if self.isFullScreen() and not self.isMinimized():
             self._fullscreen_overlay.update_position(self)
+            if self._sidebar_overlay.isVisible():
+                self._sidebar_overlay.update_position(self, self._fullscreen_overlay.height())
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if local_drop_paths(event.mimeData()):
@@ -216,9 +257,15 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if (event.type() == QEvent.Type.ShortcutOverride
-                and isinstance(watched, QLineEdit) and not watched.isReadOnly()):
+                and ((isinstance(watched, QLineEdit) and not watched.isReadOnly())
+                     or (isinstance(watched, QWidget) and self.channels.dialog
+                         and watched.window() is self.channels.dialog))):
             event.accept()
             return True
+        if watched is self and event.type() == QEvent.Type.DevicePixelRatioChange:
+            QTimer.singleShot(0, self, self._display_scale_changed)
+        if watched is self._sidebar_overlay and event.type() == QEvent.Type.Close:
+            self._set_playlist_visible(False)
         mouse_events = {
             QEvent.Type.MouseMove,
             QEvent.Type.MouseButtonPress,
@@ -227,7 +274,11 @@ class MainWindow(QMainWindow):
         }
         if (self.isFullScreen() and event.type() in mouse_events
                 and not self.chapters.session and not QApplication.activeModalWidget()):
-            self._show_fullscreen_overlay()
+            if isinstance(watched, QWidget) and watched.window() is self._sidebar_overlay:
+                if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
+                    self._panel_navigation.stop()
+            else:
+                self._show_fullscreen_overlay()
         return super().eventFilter(watched, event)
 
     def open_files(self) -> None:
@@ -299,8 +350,10 @@ class MainWindow(QMainWindow):
 
     def _enter_fullscreen(self) -> None:
         self._playlist_was_visible = self.sidebar.isVisible()
-        self._set_playlist_toggle_enabled(False)
-        self.sidebar.hide()
+        self._was_maximized = self.isMaximized()
+        self._normal_splitter_state = self._content_splitter.saveState()
+        self.playlist_action.setChecked(False)
+        self._sidebar_overlay.attach(self.sidebar)
         self._main_layout.removeWidget(self.control_bar)
         self._fullscreen_overlay.attach_control_bar(self.control_bar)
         self.menuBar().hide()
@@ -311,6 +364,12 @@ class MainWindow(QMainWindow):
 
     def _leave_fullscreen(self) -> None:
         self._overlay_hide_timer.stop()
+        self._panel_navigation.stop()
+        self._sidebar_overlay.hide()
+        self._content_splitter.addWidget(self.sidebar)
+        if self._normal_splitter_state is not None:
+            self._content_splitter.restoreState(self._normal_splitter_state)
+        self._normal_splitter_state = None
         self._fullscreen_overlay.hide()
         self._set_fullscreen_cursor_hidden(False)
         control_bar = self._fullscreen_overlay.detach_control_bar()
@@ -318,17 +377,19 @@ class MainWindow(QMainWindow):
             self._main_layout.addWidget(control_bar)
         self.menuBar().show()
         self.statusBar().show()
-        self.showNormal()
-        if self._playlist_was_visible:
-            self.sidebar.show()
-        self._set_playlist_toggle_enabled(True)
+        if self.isFullScreen():
+            if self._was_maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        self._set_playlist_visible(self._playlist_was_visible)
         self.control_bar.set_fullscreen(False)
 
     def _show_fullscreen_overlay(self) -> None:
-        if not self.isFullScreen():
+        if not self.isFullScreen() or not self._fullscreen_overlay.isEnabled() or QApplication.activeModalWidget():
             return
         self._set_fullscreen_cursor_hidden(False)
-        self._fullscreen_overlay.update_position(self)
+        self._position_overlays()
         self._fullscreen_overlay.show()
         self._fullscreen_overlay.raise_()
         if self._playback_active:
@@ -342,7 +403,8 @@ class MainWindow(QMainWindow):
             return
         if self.isFullScreen() and self._playback_active:
             self._fullscreen_overlay.hide()
-            self._set_fullscreen_cursor_hidden(True)
+            self._set_fullscreen_cursor_hidden(not self._sidebar_overlay.isVisible()
+                                               and not (self.channels.dialog and self.channels.dialog.isVisible()))
 
     def _on_playback_changed(self, playing: bool) -> None:
         self._playback_active = playing
@@ -388,7 +450,7 @@ class MainWindow(QMainWindow):
         if self.chapters.session:
             self._pending_shell_paths.clear()
             return
-        if QApplication.activeModalWidget() or QApplication.activePopupWidget():
+        if self.channels.busy or QApplication.activeModalWidget() or QApplication.activePopupWidget():
             self._shell_open_timer.start()
             return
         if not self._player_initialized or not self._pending_shell_paths:
@@ -403,8 +465,11 @@ class MainWindow(QMainWindow):
         )
         self._add_paths(paths, play_first=play_first, replace=replace)
 
-    def _load_file(self, path: str, *, autoplay: bool = True) -> None:
-        if not self.chapters.allow_change(lambda: self._load_file(path, autoplay=autoplay)):
+    def _load_file(self, path: str, *, autoplay: bool = True, from_panel: bool = False) -> None:
+        self._panel_navigation.stop()
+        if not self.chapters.allow_change(
+            lambda: self._load_file(path, autoplay=autoplay, from_panel=from_panel)
+        ):
             return
         if not self._player_initialized:
             self._show_error("再生エンジンが利用できないため、ファイルを開けません。")
@@ -414,6 +479,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"開いています… {Path(path).name}")
         self.statusBar().repaint()
         if self._controller.load_file(path, autoplay=autoplay):
+            if from_panel:
+                self._wait_for_panel_navigation()
             media_path = Path(path)
             self._settings.set_last_directory(str(media_path.parent))
             self.setWindowTitle(f"{media_path.name} - MediaCraft")
@@ -549,10 +616,16 @@ class MainWindow(QMainWindow):
             action.setEnabled(False)
 
         view_menu = self.menuBar().addMenu("表示")
-        self.playlist_action = QAction("プレイリスト\tCtrl+L", self)
+        self._video_menu = QMenu(self)
+        self._panel_menu_action = self._video_menu.addAction("プレイリスト／チャプター欄を表示")
+        self.playlist_action = QAction("プレイリスト／チャプター\tCtrl+L", self)
         self.playlist_action.setCheckable(True)
         self.playlist_action.setChecked(True)
         self.playlist_action.triggered.connect(self._set_playlist_visible)
+        playback_menu.addSeparator()
+        playback_menu.addAction(self.channels.action)
+        self._video_menu.addAction(self.channels.action)
+        self._panel_menu_action.triggered.connect(self.playlist_action.trigger)
         view_menu.addAction(self.playlist_action)
         view_menu.addSeparator()
 
@@ -592,6 +665,8 @@ class MainWindow(QMainWindow):
         controls.seek_hovered.connect(self._on_seek_hovered)
         controls.seek_hover_left.connect(self._hide_thumbnail_preview)
 
+        self.video_widget.menu_requested.connect(self._show_video_menu)
+        self.video_widget.native_mouse_moved.connect(self._show_fullscreen_overlay)
         self.video_widget.files_dropped.connect(self._load_dropped_files)
         self.video_widget.clicked.connect(self._controller.toggle_play_pause)
         self.video_widget.double_clicked.connect(self.toggle_fullscreen)
@@ -606,7 +681,12 @@ class MainWindow(QMainWindow):
         self.playlist_panel.add_folder_requested.connect(self.add_folder)
         self.playlist_panel.remove_requested.connect(self._playlist_controller.remove_indices)
         self.playlist_panel.clear_requested.connect(self._playlist_controller.clear)
-        self.playlist_panel.play_requested.connect(self._playlist_controller.request_play)
+        self.playlist_panel.play_requested.connect(self._play_playlist_item)
+        self.chapter_panel.jump.connect(self._jump_from_panel)
+        self.sidebar.currentChanged.connect(self._panel_navigation.stop)
+        self._controller.manual_navigation_started.connect(self._panel_navigation.stop)
+        self._controller.error_occurred.connect(self._panel_navigation.stop)
+        self._playlist_controller.cleared.connect(self._panel_navigation.stop)
         self.playlist_panel.order_changed.connect(self._playlist_controller.reorder)
         self.playlist_panel.files_dropped.connect(self._append_playlist_from_drop)
         self._playlist_controller.play_requested.connect(self._load_file)
@@ -666,7 +746,7 @@ class MainWindow(QMainWindow):
             ("チャプター", "Ctrl+PgDown", "次のチャプター", "同じ", lambda: self.chapters.navigate(True)),
             ("ファイル・表示", "Ctrl+O", "ファイルを開く", "同じ", self.open_files),
             ("ファイル・表示", "Ctrl+S", "現在フレームを保存", "同じ", self.take_screenshot),
-            ("ファイル・表示", "Ctrl+L", "プレイリスト表示切り替え", "同じ", self.playlist_action.trigger),
+            ("ファイル・表示", "Ctrl+L", "プレイリスト／チャプター欄の表示切り替え", "同じ", self.playlist_action.trigger),
             ("ファイル・表示", "F", "フルスクリーン切り替え", "同じ", self.fullscreen_action.trigger),
             ("ファイル・表示", "Esc", "フルスクリーン解除", "確認モード解除", self._handle_escape),
             ("再生", "Space", "再生／一時停止", "同じ", self._controller.toggle_play_pause),
@@ -701,7 +781,7 @@ class MainWindow(QMainWindow):
         ]
         for _category, key, _normal, _inspection, callback in bindings:
             shortcut = self._register_shortcut(key, callback)
-            if key in {"Ctrl+Shift+C", "Ctrl+Shift+S"}:
+            if key in {"Ctrl+Shift+C", "Ctrl+Shift+S", "Ctrl+L"}:
                 shortcut.setAutoRepeat(False)
             if key == "Ctrl+S":
                 self.screenshot_shortcut = shortcut
@@ -720,7 +800,7 @@ class MainWindow(QMainWindow):
         shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
 
         def invoke():
-            if self.chapters.session:
+            if self.chapters.session or self.channels.busy:
                 return
             focus = QApplication.focusWidget()
             if QApplication.activeModalWidget() or (isinstance(focus, QLineEdit) and not focus.isReadOnly()):
@@ -746,7 +826,7 @@ class MainWindow(QMainWindow):
             self._controller.state is not PlaybackState.PLAYING
             and selected_index >= 0
             and selected_index != current_index
-            and self._playlist_controller.request_play(selected_index)
+            and self._play_playlist_item(selected_index)
         ):
             return
         self._controller.toggle_play_pause()
@@ -797,6 +877,7 @@ class MainWindow(QMainWindow):
     def _reset_media_view(self) -> None:
         if not self._controller.clear_media():
             return
+        self.channels.reset()
         self.chapters.reset()
         self.video_widget.set_media_loaded(False)
         self._audio_mode = False
@@ -834,6 +915,8 @@ class MainWindow(QMainWindow):
     def _on_media_analysis(self, path: str, fps: float, variable: object) -> None:
         current_file = self._controller.current_file
         if current_file is None or Path(path).resolve() != current_file:
+            return
+        if self.channels.plan and self.channels.plan.reference:
             return
         variable_rate = variable if isinstance(variable, bool) else None
         self._media_fps = fps
@@ -949,7 +1032,7 @@ class MainWindow(QMainWindow):
             )
 
     def _start_thumbnail_preload(self, _position: float, duration: float) -> None:
-        if self._thumbnail_preload_enabled and not self._audio_mode:
+        if self._thumbnail_preload_enabled and not self._audio_mode and not self.channels.pending:
             self._thumbnail_provider.start_preload(duration)
 
     def _on_thumbnail_ready(
@@ -1003,13 +1086,33 @@ class MainWindow(QMainWindow):
         if self._media_fps <= 0:
             return "Frame: --"
         frame_number = max(0, round(timestamp * self._media_fps))
-        suffix = " (推定)" if self._media_variable_rate is True else ""
+        approximate = self._media_variable_rate is True or bool(self.channels.plan)
+        suffix = " (推定)" if approximate else ""
         return f"Frame: {frame_number:,}{suffix}"
 
+    def use_reference(self, track):
+        self._hide_thumbnail_preview()
+        self._thumbnail_provider.set_media(str(self._controller.current_file),
+                                           track.index, track.start / 1_000_000_000)
+        self._media_fps = track.fps
+        self._media_variable_rate = None
+        self._frame_controller.set_frame_rate_analysis(track.fps, None)
+
+    def set_channel_busy(self, busy):
+        self.centralWidget().setEnabled(not busy)
+        self._fullscreen_overlay.setEnabled(not busy)
+        self._sidebar_overlay.setEnabled(not busy)
+        self.menuBar().setEnabled(not busy)
+        self.statusBar().showMessage("CHを切り替え中…" if busy else "")
+
     def set_chapter_busy(self, busy: bool):
+        if self.channels.dialog:
+            self.channels.dialog.setEnabled(not busy)
         self.centralWidget().setEnabled(not busy)
         self.menuBar().setEnabled(not busy)
         self._fullscreen_overlay.setEnabled(not busy)
+        self._sidebar_overlay.setEnabled(not busy)
+        self._panel_navigation.stop()
         self.setAcceptDrops(not busy)
         self.statusBar().showMessage("チャプターを保存中…" if busy else "", 0)
         if busy:
@@ -1025,13 +1128,16 @@ class MainWindow(QMainWindow):
         self._audio_metadata_probe.cancel()
 
     def chapter_readers_idle(self):
-        return all(reader.idle() for reader in (
+        return not self.channels.pool.activeThreadCount() and all(reader.idle() for reader in (
             self._thumbnail_provider, self._media_probe,
             self._audio_metadata_probe, self._playlist_metadata_probe,
         ))
 
     def resume_chapter_readers(self, path):
-        self._thumbnail_provider.set_media(str(path))
+        if self.channels.plan and self.channels.plan.reference:
+            self.use_reference(self.channels.plan.reference)
+        else:
+            self._thumbnail_provider.set_media(str(path))
 
     def _probe_playlist_metadata(self, entries: object) -> None:
         if self.chapters.session:
@@ -1040,15 +1146,76 @@ class MainWindow(QMainWindow):
             [str(entry.path) for entry in entries if entry.duration is None]
         )
 
-    def _set_playlist_visible(self, visible: bool) -> None:
-        self.sidebar.setVisible(visible)
-        self.playlist_action.setChecked(visible)
+    def _show_video_menu(self, position: QPoint) -> None:
+        if self.chapters.session or self.channels.busy or self._video_menu.isVisible():
+            return
+        verb = "非表示" if self.playlist_action.isChecked() else "表示"
+        self._panel_menu_action.setText(f"プレイリスト／チャプター欄を{verb}")
+        self._video_menu.popup(position)
 
-    def _set_playlist_toggle_enabled(self, enabled: bool) -> None:
-        self.playlist_action.setEnabled(enabled)
-        shortcut = self._shortcut_by_key.get("Ctrl+L")
-        if shortcut is not None:
-            shortcut.setEnabled(enabled)
+    def _set_playlist_visible(self, visible: bool) -> None:
+        self.playlist_action.setChecked(visible)
+        if not self.isFullScreen():
+            self.sidebar.setVisible(visible)
+            return
+        self._panel_navigation.stop()
+        if visible:
+            self._set_fullscreen_cursor_hidden(False)
+            self._fullscreen_overlay.update_position(self)
+            self._sidebar_overlay.update_position(self, self._fullscreen_overlay.height())
+            self._sidebar_overlay.show()
+            self._sidebar_overlay.raise_()
+        else:
+            self._sidebar_overlay.hide()
+            if self._playback_active:
+                self._overlay_hide_timer.start()
+
+    def _play_playlist_item(self, index: int) -> bool:
+        if not self._sidebar_overlay.isVisible():
+            return self._playlist_controller.request_play(index)
+        entries = self._playlist_controller.entries
+        if not 0 <= index < len(entries):
+            return False
+        self._load_file(str(entries[index].path), from_panel=True)
+        return True
+
+    def _jump_from_panel(self, index: int) -> None:
+        self._panel_navigation.stop()
+        target = self.chapters.jump(index)
+        if target is not None:
+            self._wait_for_panel_navigation(target)
+
+    def _wait_for_panel_navigation(self, target: float | None = None) -> None:
+        # loadfile and seek are asynchronous. Do not close on command acceptance.
+        if self._sidebar_overlay.isVisible():
+            self._panel_target = target
+            self._panel_started = monotonic()
+            self._panel_navigation.start()
+
+    def _check_panel_navigation(self) -> None:
+        elapsed = monotonic() - self._panel_started
+        if (elapsed > 10 or not self._sidebar_overlay.isVisible()
+                or QApplication.activeModalWidget() or QApplication.activePopupWidget()):
+            self._panel_navigation.stop()
+            return
+        backend = self._controller.backend
+        try:
+            if not backend.ready():
+                return
+            position = backend.settled_position()
+            if position is None:
+                return
+            if self._panel_target is None:
+                if backend.is_paused() or backend.has_ended():
+                    return
+            else:
+                travel = 0 if backend.is_paused() else elapsed * self._controller.speed
+                if not -0.1 <= position - self._panel_target <= travel + 0.1:
+                    return
+        except BackendError:
+            self._panel_navigation.stop()
+            return
+        self._set_playlist_visible(False)
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(
@@ -1113,8 +1280,12 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         self._settings.set_window_geometry(self.saveGeometry())
-        self._settings.set_playlist_splitter_state(self._content_splitter.saveState())
-        self._settings.set_playlist_visible(self.playlist_action.isChecked())
+        if self._normal_splitter_state is not None:
+            self._settings.set_playlist_splitter_state(self._normal_splitter_state)
+            self._settings.set_playlist_visible(self._playlist_was_visible)
+        else:
+            self._settings.set_playlist_splitter_state(self._content_splitter.saveState())
+            self._settings.set_playlist_visible(self.playlist_action.isChecked())
         self._settings.set_volume(self._controller.volume)
         self._settings.set_muted(self._controller.muted)
         self._settings.set_speed(self._controller.speed)

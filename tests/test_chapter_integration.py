@@ -116,13 +116,22 @@ def exercise_playback(player, qtbot, tmp_path, vfr):
     window._request_frame_step(1)
     qtbot.waitUntil(lambda: not window._frame_controller.stepping and (backend.settled_position() or 0) > 1.6)
     window.toggle_fullscreen()
+    qtbot.waitUntil(window._fullscreen_overlay.isVisible)
+    video = window.video_widget
+    geometry = video.geometry(), video.winId()
+    qtbot.keyClick(window, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+    window.sidebar.setCurrentWidget(ctrl.panel)
+    qtbot.waitUntil(ctrl.panel.isVisible)
+    assert geometry == (video.geometry(), video.winId())
     qtbot.keyClick(window, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
     assert ctrl.model.dirty
     saved = ctrl.model.items
+    assert [item.title for item in saved] == ["Chapter 01", "Chapter 02"]
+    assert saved[0].start_ns == 0 and ctrl.panel.listing.currentRow() == 1
     frames = sorted(p["pts"] for p in packets(path)["packets"] if p["stream_index"] == 0)
     expected = next(t for t in frames if t > 1600)
-    print("frame error ms", saved[0].start_ns / 1e6 - expected)
-    assert abs(saved[0].start_ns / 1e6 - expected) <= 1
+    print("frame error ms", saved[1].start_ns / 1e6 - expected)
+    assert abs(saved[1].start_ns / 1e6 - expected) <= 1
     ticks = []
     heartbeat = QTimer(window)
     heartbeat.timeout.connect(lambda: ticks.append(monotonic()))
@@ -138,19 +147,26 @@ def exercise_playback(player, qtbot, tmp_path, vfr):
     print("save + reload", round(monotonic() - start, 3), "ticks", len(ticks))
     assert not warnings and not ctrl.model.dirty
     assert window.isFullScreen() and window._frame_controller.inspection_mode
+    assert ctrl.panel.isVisible() and ctrl.panel.listing.currentRow() == 1
     assert backend.is_paused() and backend.tracks()["aid"] == 2 and backend.tracks()["sid"] == 1
     native = backend._mpv._player
     assert native.speed == 1.25 and native.volume == 35 and native.mute
     assert abs(backend.position() - expected / 1000) < 0.05
     assert window._playlist_controller.entries == entries
     assert window._playlist_controller.current_index == index
-    assert backend.chapters()[0]["title"] == saved[0].title
+    assert [c["title"] for c in backend.chapters()] == [item.title for item in saved]
+    ctrl.panel.jump.emit(0)
+    qtbot.waitUntil(lambda: not window.sidebar.isVisible())
+    assert backend.is_paused() and backend.position() < 0.05 and window.isFullScreen()
     window.toggle_fullscreen()
     window._load_file(str(path))
     qtbot.waitUntil(lambda: ctrl.snapshot is not None)
     assert ctrl.model.items == saved
     qtbot.waitUntil(lambda: backend.position() > 0.1)
+    ctrl.panel.listing.setCurrentRow(0)
+    ctrl.remove()
     ctrl.add()
+    assert len(ctrl.model.items) == 2 and ctrl.model.items[0].start_ns > 0
     assert ctrl.model.dirty and not backend.is_paused()
     repeat = window._ab_repeat_controller
     assert repeat.repeat_interval(0, 6)
@@ -159,6 +175,7 @@ def exercise_playback(player, qtbot, tmp_path, vfr):
     assert ctrl.session
     qtbot.waitUntil(lambda: ctrl.session is None, timeout=35000)
     assert not warnings and not ctrl.model.dirty and not backend.is_paused()
+    assert len(backend.chapters()) == 2 and backend.chapters()[0]["time"] > 0
     assert repeat.enabled and backend._mpv._player.ab_loop_b == 6
     assert repeat.set_enabled(False)
 
@@ -225,6 +242,7 @@ def exercise_hour(player, qtbot, tmp_path, monkeypatch):
     ctrl.player.seek_absolute(1800)
     qtbot.waitUntil(lambda: ctrl.backend.settled_position() == 1800)
     ctrl.add()
+    assert [c.start_ns for c in ctrl.model.items] == [0, 1800 * SECOND]
     times = []
     commit = service.commit
 
