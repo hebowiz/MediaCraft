@@ -197,12 +197,18 @@ def test_editor_lifecycle(editor, qtbot, tmp_path):
     dialog = ctrl.dialog
     assert dialog.isVisible() and not dialog.reference.isEnabled()
     dialog.border_width.setValue(4)
-    dialog.strips[0][2].setValue(-35)
+    gain, pan = dialog.strips[0][1:3]
+    qtbot.mouseClick(pan, left, pos=pan.rect().center())
+    assert pan.value() == 0
+    qtbot.keyClick(gain, Qt.Key.Key_Left)
+    assert dialog.readouts[0][0].text() == "-1 dB"
+    pan.setValue(-35)
     wait(lambda: not pane.locked)
     dialog.hide()
     assert editor.project.preview["insets"][0]["options"]["border_width"] == 4
     assert len(editor.project.preview["mixer"]) == 4
     assert editor.project.preview["mixer"][p.clips[1].clip_id]["pan"] == -35
+    assert editor.project.preview["mixer"][p.clips[1].clip_id]["gain"] == -1
     editor.path = tmp_path / "edit.mcproj"
     editor.activateWindow()
     video.setFocus()

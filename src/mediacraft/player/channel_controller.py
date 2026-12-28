@@ -179,7 +179,8 @@ class ChannelController(QObject):
             return
         chapters = self.window.chapters
         if (chapters.session or chapters.prompting or self.window._frame_controller.stepping
-                or chapters.slider.isSliderDown()):
+                or chapters.slider.isSliderDown()
+                or (self.dialog and self.dialog.isVisible() and self.dialog.dragging())):
             self.timer.start()
             return
         # Pausing exactly at an A-B wrap can leave mpv seeking until another

@@ -25,6 +25,7 @@ class DirectSlider(QSlider):
         self._ab_duration = 0.0
         self._ab_enabled = False
         self._centered_track = False
+        self._zero_marker = False
         self.setMouseTracking(True)
 
     def set_chapters(self, chapters: tuple[Chapter, ...]) -> None:
@@ -41,6 +42,10 @@ class DirectSlider(QSlider):
         if abs(item.start_ns - ns) * max(1, self.width() - 14) <= 4 * SECOND * self._ab_duration:
             return item.label()
         return ""
+
+    def set_zero_marker(self, enabled: bool) -> None:
+        self._zero_marker = enabled
+        self.update()
 
     def set_centered_track(self, enabled: bool) -> None:
         self._centered_track = enabled
@@ -137,6 +142,13 @@ class DirectSlider(QSlider):
         else:
             handle_color = QColor("#6ca6dc")
             handle_outline_color = QColor("#f4f7fb")
+
+        if self._zero_marker:
+            x = self._value_x(0, groove, handle.width(), option.upsideDown)
+            y = groove.center().y()
+            painter.setPen(QPen(self.palette().windowText().color(), 1.5))
+            painter.drawLine(x, y - 10, x, y - 6)
+            painter.drawLine(x, y + 6, x, y + 10)
 
         start_x = (
             self._point_x(self._ab_start, groove, handle.width(), option.upsideDown)
@@ -279,6 +291,10 @@ class DirectSlider(QSlider):
         )
 
         if self.orientation() == Qt.Orientation.Horizontal:
+            if self._zero_marker:
+                center = self._value_x(0, groove, handle.width(), option.upsideDown)
+                if abs(event.position().x() - center) <= 1:
+                    return 0
             slider_min = groove.x()
             slider_max = groove.right() - handle.width() + 1
             pointer_position = round(event.position().x() - handle.width() / 2)

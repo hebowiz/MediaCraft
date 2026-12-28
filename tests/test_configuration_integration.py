@@ -69,7 +69,8 @@ def test_configuration(player, qtbot, tmp_path, monkeypatch):
         wait(lambda: not ctrl.busy and not ctrl.reading and ctrl.request is None and not ctrl.pending)
         assert not warnings and not ctrl.failed, (warnings, window.statusBar().currentMessage())
     def save(delete=False):
-        ctrl.save(delete=delete)
+        ctrl.update_commands()
+        ctrl.commands[3 if delete else 0].trigger()
         assert chapters.session
         assert not ctrl.available()
         wait(lambda: chapters.session is None)
@@ -116,12 +117,24 @@ def test_configuration(player, qtbot, tmp_path, monkeypatch):
     ctrl.restore()
     settled()
     assert ctrl.plan == plan and b.settled_position() == pytest.approx(1.6, abs=.001)
-    ctrl.change(replace(plan, mixer=settings[::-1]))
+    ctrl.open()
+    ctrl.dialog.strips[0][1].setValue(-25)
+    ctrl.dialog.strips[0][2].setValue(71)
+    ctrl.dialog.hide()
     settled()
     updated = ctrl.plan
-    assert updated.mixer == settings[::-1]
+    assert updated.mixer == (replace(settings[0], gain=-25, pan=71), *settings[1:])
+    assert updated.inset == plan.inset
     save()
     assert ctrl.package.raw != initial.raw
+    ctrl.update_commands()
+    ctrl.commands[2].trigger()
+    settled()
+    ctrl.update_commands()
+    ctrl.commands[1].trigger()
+    settled()
+    assert ctrl.plan == updated
+    assert [label.text() for label in ctrl.dialog.readouts[0]] == ["-25 dB", "+71"]
     assert b.is_paused() and b.settled_position() == pytest.approx(1.6, abs=.001)
     assert media(path) == compressed and attachments.inspect(path, writing=True).protected == initial.protected
     save(True)

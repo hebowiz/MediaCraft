@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGridLayout,
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from mediacraft.player.channels import Inset, Strip, inset_rect
+from mediacraft.ui.direct_slider import DirectSlider
 
 
 class ChannelDialog(QDialog):
@@ -23,6 +24,7 @@ class ChannelDialog(QDialog):
             }
         """)
         self.controller = controller
+        self._sized = False
         self.syncing = True
         self.setWindowTitle("マルチCH")
         layout = QVBoxLayout(self)
@@ -123,21 +125,61 @@ class ChannelDialog(QDialog):
             self.syncing = False
         self.changed()
 
+    def slider(self, grid, row, column, low, high, *, pan=False):
+        slider = DirectSlider(Qt.Orientation.Horizontal)
+        slider.setRange(low, high)
+        slider.setSingleStep(1)
+        slider.setMinimumSize(216 if pan else 105, 24)
+        slider.set_zero_marker(pan)
+        value = QLabel()
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        def text(n):
+            return (f"{n:+d}" if n else "0") + ("" if pan else " dB")
+
+        value.setFixedWidth(max(value.fontMetrics().horizontalAdvance(text(n))
+                                for n in (low, high, 0)) + 6)
+        slider.valueChanged.connect(lambda n: value.setText(text(n)))
+        value.setText(text(slider.value()))
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        if pan:
+            line.addWidget(QLabel("L"))
+        line.addWidget(slider, 1)
+        if pan:
+            line.addWidget(QLabel("R"))
+        line.addWidget(value)
+        grid.addLayout(line, row, column)
+        return slider, value
+
+    def reset_levels(self, gain, pan):
+        if gain.value() or pan.value():
+            self.syncing = True
+            gain.setValue(0)
+            pan.setValue(0)
+            self.syncing = False
+            self.changed()
+
+    def dragging(self):
+        return any(slider.isSliderDown() for row in self.strips for slider in row[1:3])
+
     def mixer_panel(self):
         box = QGroupBox("音声ミキサー")
         layout = QVBoxLayout(box)
-        scroll = QScrollArea()
+        self.readouts = []
+        self.mixer_scroll = scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         grid = QGridLayout()
-        for col, title in enumerate(("有効", "ゲイン (dB)", "パン", "Mute", "Solo")):
+        grid.setHorizontalSpacing(12)
+        for col, title in enumerate(("有効", "ゲイン", "パン", "Mute", "Solo")):
             grid.addWidget(QLabel(title), 0, col)
         for row, track in enumerate(self.sounds, 1):
             label = track.label
             enabled = QCheckBox(f"CH {track.id}　{track.title[:14]}  ({track.channels} ch)")
             enabled.setToolTip(label)
-            gain, pan = QSpinBox(), QSpinBox()
-            gain.setRange(-60, 12)
-            pan.setRange(-100, 100)
+            gain, db = self.slider(grid, row, 1, -60, 12)
+            pan, balance = self.slider(grid, row, 2, -100, 100, pan=True)
+            self.readouts.append((db, balance))
             description = ("モノラル音声を等電力で左右に振り分けます。" if track.channels == 1 else
                            "左右の音声を指定方向へ振り分けます。端点では左右の音声が片側に合成されます。")
             pan.setToolTip(f"左 −100 ／ 中央 0 ／ 右 +100\n{description}")
@@ -145,18 +187,22 @@ class ChannelDialog(QDialog):
             self.strips.append(widgets)
             for col, w in enumerate(widgets):
                 w.setAccessibleName(f"CH {track.id} " + ("有効", "ゲイン", "パン", "Mute", "Solo")[col])
-                grid.addWidget(w, row, col)
-                (w.toggled if isinstance(w, QCheckBox) else w.valueChanged).connect(self.changed)
+                if isinstance(w, QCheckBox):
+                    grid.addWidget(w, row, col, Qt.AlignmentFlag.AlignCenter if col else Qt.AlignmentFlag.AlignLeft)
+                    w.toggled.connect(self.changed)
+                else:
+                    w.valueChanged.connect(self.changed)
             reset = QPushButton("中央・0 dB")
             reset.setAutoDefault(False)
-            reset.clicked.connect(lambda _, g=gain, p=pan: (g.setValue(0), p.setValue(0)))
+            reset.clicked.connect(lambda _, g=gain, p=pan: self.reset_levels(g, p))
             grid.addWidget(reset, row, 5)
         content = QWidget()
         content.setLayout(grid)
         grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(content)
-        scroll.setMinimumSize(max(490, content.sizeHint().width() + 28),
-                              min(240, content.sizeHint().height() + 8))
+        scroll.setMinimumSize(360, 74)
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(2, 3)
         layout.addWidget(scroll)
         self.single_button = QPushButton("選択音声だけに戻す")
         self.single_button.setAutoDefault(False)
@@ -164,6 +210,27 @@ class ChannelDialog(QDialog):
         layout.addWidget(self.single_button)
         layout.addWidget(QLabel("ミックス時はステレオ出力。Mute を優先し、複数の Solo を併用できます。"))
         return box
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.strips and not event.spontaneous() and not self._sized:
+            self._sized = True
+            self.windowHandle().screenChanged.connect(self.fit_screen, Qt.ConnectionType.QueuedConnection)
+            QTimer.singleShot(0, self, self.fit_screen)
+
+    def fit_screen(self):
+        # A dialog can first appear on a different monitor from its parent.
+        area = self.screen().availableGeometry()
+        scroll = self.mixer_scroll
+        width = max(720, scroll.widget().sizeHint().width() + 28) + self.width() - scroll.width()
+        frame = self.frameGeometry()
+        extra = frame.height() - self.height()
+        self.resize(min(width, area.width() - 30), min(self.height(), area.height() - extra - 8))
+        center = frame.center()
+        frame = self.frameGeometry()
+        frame.moveCenter(center)
+        self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                  max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
     def single(self, *_):
         if not self.syncing:
@@ -173,6 +240,7 @@ class ChannelDialog(QDialog):
             self.changed()
 
     def set_strips(self, mixer):
+        previous, self.syncing = self.syncing, True
         for i, (enabled, gain, pan, mute, solo) in enumerate(self.strips):
             strip = mixer[i] if mixer else Strip(i == self.audio.currentIndex())
             enabled.setChecked(strip.enabled)
@@ -180,6 +248,7 @@ class ChannelDialog(QDialog):
             pan.setValue(strip.pan)
             mute.setChecked(strip.mute)
             solo.setChecked(strip.solo)
+        self.syncing = previous
 
     def combo(self, form, name, tracks):
         box = QComboBox()
