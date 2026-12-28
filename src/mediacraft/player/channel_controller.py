@@ -81,7 +81,7 @@ class ChannelController(QObject):
             self.window.statusBar().showMessage("基準CHを確認中（時間は推定値）…")
             adapter = self.window.preview
             def analyze():
-                plan = probe(path, tracks, info[1], cancel)
+                plan = probe(path, tracks, info[1], cancel, preview=adapter is not None)
                 return adapter.restore(plan) if adapter and plan else plan
             self.worker(analyze, self.probed)
         except Exception as exc:

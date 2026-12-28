@@ -2,6 +2,7 @@
 from dataclasses import replace
 import os
 from pathlib import Path
+import subprocess
 from time import monotonic, sleep
 
 import pytest
@@ -10,12 +11,51 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mediacraft.chapters.model import Chapter, SECOND
-from mediacraft.composer import project
+from mediacraft.composer import mux, project
+from mediacraft.composer.model import Project
+from mediacraft.composer.session import Session
 from multich_media import make_movie
 from test_chapter_integration import player
 
 TOOLS = os.environ.get("MEDIACRAFT_TEST_COMPOSER")
 pytestmark = pytest.mark.skipif(not TOOLS or os.name != "nt", reason="Composer child process opt-in")
+
+
+def test_delayed_preview_child(qtbot, tmp_path):
+    # More than 512 video packets before the delayed camera, then an even
+    # later audio-only track. Check replies from the player, not the UI cursor.
+    p = Project()
+    for name, duration, rate in (("base", 15, 60), ("late", 4, 25)):
+        movie = tmp_path / f"{name}.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        f"color=blue:s=320x180:r={rate}:d={duration}",
+                        "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=mono:d={duration}",
+                        "-c:v", "libx264", "-g", str(rate), "-c:a", "flac", movie], check=True)
+        p = p.add(mux.inspect(movie, TOOLS))
+    audio = tmp_path / "late.mka"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2",
+                    "-c:a", "libopus", audio], check=True)
+    p = p.add(mux.inspect(audio, TOOLS))
+    p = p.move(p.clips[2].clip_id, 10 * SECOND, True)
+    p = p.move(p.clips[4].clip_id, 11 * SECOND, True)
+    session = Session(None)
+    positions, messages = [], []
+    session.position.connect(positions.append)
+    session.message.connect(messages.append)
+    session.cache = mux.generate(p, TOOLS)
+    try:
+        session.open(p, 5)
+        for i, target in enumerate((5, 10.5, 12, 1)):
+            if i:
+                positions.clear()
+                session.send(seek=target)
+            qtbot.waitUntil(lambda: not session.running or
+                            (len(positions) >= 2 and abs(positions[-1] - target) < .02), timeout=15000)
+            assert session.running and session.ready, messages
+            print("Preview seek", target, positions[-1])
+    finally:
+        session.dispose()
+        qtbot.waitUntil(lambda: not session.running, timeout=10000)
 
 
 def test_editor_lifecycle(player, qtbot, tmp_path, monkeypatch):

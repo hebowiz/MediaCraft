@@ -12,7 +12,7 @@ from threading import Event
 from mediacraft.chapters import service, xml_format
 from mediacraft.chapters.model import Chapter, ChapterModel, MS, SECOND, new_uid
 from mediacraft.composer.model import Source, Track
-from mediacraft.media.av_loader import load_av
+from mediacraft.media.av_loader import load_av, uses_sample_timing
 from mediacraft.media.avi_info import is_amv4
 
 
@@ -105,8 +105,7 @@ def scan(path, exe, cancel):
         stats = {s.index: [None, None, 0, hashlib.sha256()] for s in streams}
         # Container packet durations can include encoder delay or omit final
         # padding. For these codecs use the actual decoded sample boundaries.
-        samples = {s.index: [None, None] for s in streams
-                   if s.type == "audio" and s.codec_context.name in ("opus", "aac", "mp3float", "mp3")}
+        samples = {s.index: [None, None] for s in streams if uses_sample_timing(s)}
         for packet in media.demux(*streams):
             check(cancel)
             if packet.stream.index in samples:

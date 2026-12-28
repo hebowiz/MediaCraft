@@ -1,5 +1,6 @@
-"""No external tools or media decoders required."""
+"""No external tools required."""
 from dataclasses import replace
+from fractions import Fraction
 import json
 from pathlib import Path
 from threading import Event
@@ -13,7 +14,7 @@ from mediacraft.chapters.model import Chapter, MS, SECOND
 from mediacraft.composer import mux, project
 from mediacraft.composer.model import Project, Source, Track
 from mediacraft.composer.preview import Adapter
-from mediacraft.player.channels import Plan, identify
+from mediacraft.player.channels import Plan, identify, probe
 from mediacraft.ui.main_window import MainWindow
 
 
@@ -152,6 +153,41 @@ def test_preview_identity_not_session_ids(edit):
     assert adapter.settings(plan)["insets"][0]["clipId"] == m[4]["clipId"]
     with pytest.raises(ValueError):
         adapter.restore(replace(initial, tracks=(replace(tracks[0], title="wrong"), *tracks[1:])))
+    with pytest.raises(ValueError):
+        adapter.restore(replace(initial, tracks=(tracks[0], replace(tracks[1], start=0), *tracks[2:])))
+
+
+def test_preview_measures_late_audio_after_video_probe_window(tmp_path):
+    import av
+
+    path = tmp_path / "late.mkv"
+    with av.open(str(path), "w") as out:
+        video = out.add_stream("ffv1", rate=60)
+        video.width = video.height = 32
+        audio = out.add_stream("pcm_s16le", rate=48000)
+        audio.layout = "mono"
+        image = av.VideoFrame(32, 32, "yuv420p")
+        for plane in image.planes:
+            plane.update(bytes(plane.buffer_size))
+        for n in range(720):
+            image.pts = n
+            out.mux(video.encode(image))
+        out.mux(video.encode())
+        sound = av.AudioFrame("s16", "mono", 480)
+        sound.planes[0].update(bytes(sound.planes[0].buffer_size))
+        sound.sample_rate = 48000
+        sound.time_base = Fraction(1, 48000)
+        sound.pts = 10 * 48000
+        out.mux(audio.encode(sound))
+        out.mux(audio.encode())
+
+    tracks = identify([
+        {"type": "video", "id": 1, "ff-index": 0, "codec": "ffv1", "demux-w": 32, "demux-h": 32},
+        {"type": "audio", "id": 1, "ff-index": 1, "codec": "pcm_s16le"},
+    ])
+    plan = probe(path, tracks, 0, Event(), preview=True)
+    assert plan.choices("audio")[0].start == 10 * SECOND
+    assert plan.duration == pytest.approx(12, abs=.002)
 
 
 def test_space_and_cancel(edit, monkeypatch):

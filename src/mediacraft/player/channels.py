@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 import re
 from threading import Event
 
-from mediacraft.media.av_loader import load_av
+from mediacraft.media.av_loader import load_av, uses_sample_timing
 
 NS = 1_000_000_000
 
@@ -153,9 +153,20 @@ def tail_end(container, stream, cancel):
     return end
 
 
-def probe(path, tracks, origin, cancel: Event):
+def _audio_start(packet):
+    if uses_sample_timing(packet.stream):
+        for frame in packet.decode():
+            if frame.pts is not None:
+                return round(frame.pts * frame.time_base * NS)
+    elif packet.size and packet.pts is not None:
+        return round(packet.pts * packet.time_base * NS)
+    return None
+
+
+def probe(path, tracks, origin, cancel: Event, *, preview=False):
     """Check FFmpeg stream identity and presentation bounds, without decoding video."""
     videos = {}
+    audio_streams = {}
     starts, ends = {}, {}
     keyframes = {}
     preroll = 2.
@@ -171,28 +182,46 @@ def probe(path, tracks, origin, cancel: Event):
             codec = stream.codec_context
             if stream.type != t.kind or codec is None or codec.codec.name != t.codec:
                 raise ValueError("コーデックの対応を確認できません。")
-            if t.kind == "audio" and stream.start_time is not None:
-                starts[t.index] = round(stream.start_time * stream.time_base * NS)
+            if t.kind == "audio":
+                # Late tracks can inherit the container start during probing.
+                # Verify preview timing from the media, even when the hint is 0.
+                if preview:
+                    audio_streams[t.index] = stream
+                elif stream.start_time is not None:
+                    starts[t.index] = round(stream.start_time * stream.time_base * NS)
             if t.kind == "video":
                 if (stream.width, stream.height) != (t.width, t.height):
                     raise ValueError("映像サイズの対応を確認できません。")
                 videos[t.index] = stream
         if videos:
             # Duration tags are only hints. Measure actual presentation bounds.
-            for n, pkt in enumerate(container.demux(*videos.values())):
+            pending = set(videos) | set(audio_streams)
+            video_packets = 0
+            for pkt in container.demux(*videos.values(), *audio_streams.values()):
                 if cancel.is_set():
                     return
-                if n >= 512 and all(i in starts for i in videos) and container.duration:
+                i = pkt.stream.index
+                if i in audio_streams:
+                    if i in pending:
+                        start = _audio_start(pkt)
+                        if start is not None:
+                            starts[i] = start
+                            pending.remove(i)
+                    continue
+                if video_packets >= 512 and not pending and container.duration:
                     ends.clear()
                     for index, stream in videos.items():
                         ends[index] = tail_end(container, stream, cancel)
                         if cancel.is_set():
                             return
                     break
-                if n >= 20000:
+                # The private preview was fully verified by the muxer. A valid
+                # offset can put its last track beyond the normal probe limit.
+                if video_packets >= 20000 and not preview:
                     raise ValueError("映像の開始時刻を確認できません。")
+                video_packets += 1
                 if pkt.pts is not None:
-                    i = pkt.stream.index
+                    pending.discard(i)
                     pts = round(pkt.pts * pkt.time_base * NS)
                     starts[i] = min(starts.get(i, pts), pts)
                     if pkt.is_keyframe:
@@ -201,6 +230,8 @@ def probe(path, tracks, origin, cancel: Event):
                     if pkt.duration > 0:
                         end = round((pkt.pts + pkt.duration) * pkt.time_base * NS)
                         ends[i] = max(ends.get(i, end), end)
+            if preview and pending:
+                raise ValueError("プレビューの開始時刻を確認できないトラックがあります。")
         tracks = tuple(replace(t, start=starts.get(t.index, 0), end=ends.get(t.index, 0))
                        if t.selectable else t for t in tracks)
     plan = Plan(tracks, origin, None, None, None)
