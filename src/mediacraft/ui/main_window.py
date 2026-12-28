@@ -112,7 +112,7 @@ class MainWindow(QMainWindow):
         self._pending_shell_paths: list[str] = []
         self._thumbnail_preload_enabled = self._settings.thumbnail_preload_enabled()
 
-        self.control_bar = ControlBar()
+        self.control_bar = ControlBar(preview=preview is not None)
         self.playlist_panel = PlaylistPanel()
         self.chapter_panel = ChapterPanel()
         self.sidebar = QTabWidget()
@@ -184,7 +184,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._initialize_player)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.composer and not self.composer.close():
+        if self.composer and not self.composer.request_close():
             event.ignore()
             return
         if not self.chapters.allow_change(self.close):
@@ -261,11 +261,6 @@ class MainWindow(QMainWindow):
         super().dropEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if self.composer and isinstance(watched, QWidget) and watched.window() is self.composer:
-            if event.type() == QEvent.Type.ShortcutOverride:
-                event.accept()
-                return True
-            return super().eventFilter(watched, event)
         pip = self.channels.pip
         if pip and (watched is self.video_widget or pip.handle) and pip.event(watched, event):
             return True
@@ -564,11 +559,9 @@ class MainWindow(QMainWindow):
 
     def open_composer(self):
         if self.composer is None:
-            from mediacraft.composer.window import Composer
-            self.composer = Composer(self)
-        self.composer.showNormal()
-        self.composer.raise_()
-        self.composer.activateWindow()
+            from mediacraft.composer.session import ComposerProcess
+            self.composer = ComposerProcess(self)
+        self.composer.activate()
 
     def _create_menu(self) -> None:
         file_menu = self.menuBar().addMenu("ファイル")
@@ -702,7 +695,8 @@ class MainWindow(QMainWindow):
         self.video_widget.native_mouse_moved.connect(self._show_fullscreen_overlay)
         self.video_widget.files_dropped.connect(self._load_dropped_files)
         self.video_widget.clicked.connect(self._controller.toggle_play_pause)
-        self.video_widget.double_clicked.connect(self.toggle_fullscreen)
+        if self.preview is None:
+            self.video_widget.double_clicked.connect(self.toggle_fullscreen)
         self.video_widget.volume_wheel.connect(
             lambda steps: self._controller.adjust_volume(steps * 5)
         )
@@ -813,6 +807,9 @@ class MainWindow(QMainWindow):
             for category, key, normal, inspection, _callback in bindings
         ]
         for _category, key, _normal, _inspection, callback in bindings:
+            if self.preview is not None and key in {
+                    "Ctrl+O", "Ctrl+S", "Ctrl+L", "F", "Ctrl+Shift+S", "Ctrl+Shift+C", "PgUp", "PgDown"}:
+                continue
             shortcut = self._register_shortcut(key, callback)
             if key in {"Ctrl+Shift+C", "Ctrl+Shift+S", "Ctrl+L"}:
                 shortcut.setAutoRepeat(False)
@@ -830,7 +827,8 @@ class MainWindow(QMainWindow):
         if normalized_key in self._shortcut_by_key:
             raise ValueError(f"ショートカットが重複しています: {normalized_key}")
         shortcut = QShortcut(sequence, self)
-        shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut if self.preview is not None
+                            else Qt.ShortcutContext.ApplicationShortcut)
 
         def invoke():
             if self.chapters.session or self.channels.busy:

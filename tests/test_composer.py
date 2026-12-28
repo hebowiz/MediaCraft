@@ -7,15 +7,14 @@ from threading import Event
 
 import pytest
 from PySide6.QtCore import QPoint, QSettings, Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QLineEdit, QMessageBox
 
-from conftest import FakeBackend
 from mediacraft.chapters.model import Chapter, MS, SECOND
 from mediacraft.composer import mux, project
 from mediacraft.composer.model import Project, Source, Track
 from mediacraft.composer.preview import Adapter
 from mediacraft.player.channels import Plan, identify, probe
-from mediacraft.ui.main_window import MainWindow
+from mediacraft.composer.window import Composer
 
 
 def sample(path):
@@ -201,24 +200,21 @@ def test_space_and_cancel(edit, monkeypatch):
         mux.digest(edit.sources[0].path, cancel)
 
 
-def test_editor_keeps_player_independent(edit, tmp_path, qtbot, monkeypatch):
+def test_editor_project_shortcuts_and_drag(edit, tmp_path, qtbot, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Discard)
-    monkeypatch.setattr("mediacraft.app.settings.QSettings",
+    monkeypatch.setattr("mediacraft.composer.window.QSettings",
                         lambda: QSettings(str(tmp_path / "private.ini"), QSettings.Format.IniFormat))
-    w = MainWindow(FakeBackend())
-    qtbot.addWidget(w)
-    w.show()
-    qtbot.waitUntil(lambda: w._player_initialized)
-    w._load_file(str(edit.sources[0].path))
-    w.chapters.model.items = (Chapter(91, SECOND, "未保存"),)
-    before = w._playlist_controller.entries
-    w.open_composer()
-    c = w.composer
+    c = Composer()
+    qtbot.addWidget(c)
+    c.show()
+    c.activateWindow()
+    assert c.preview.player is None
+    assert not c.preview.channels_button.isEnabled()
     qtbot.waitUntil(c.isActiveWindow, timeout=1500)
     qtbot.keyClick(c.table, Qt.Key.Key_F)
-    assert not w.isFullScreen()
+    assert not c.isFullScreen()
     qtbot.keyClick(c.table, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-    assert len(w.chapters.model.items) == 1
+    assert not c.project.chapters
     c.change(edit, fit=True)
     c.table.item(4,3).setText("第3映像")
     assert c.project.clips[4].name == "第3映像"
@@ -244,11 +240,18 @@ def test_editor_keeps_player_independent(edit, tmp_path, qtbot, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
     assert not c.close()
     assert c.write(tmp_path / "保存.mcproj")
-    c.table.item(1, 3).setText("保存テスト")
-    qtbot.keyClick(c.table, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    c.activateWindow()
+    c.table.setFocus()
+    qtbot.waitUntil(c.table.hasFocus)
+    c.table.setCurrentCell(1, 3)
+    c.table.editItem(c.table.currentItem())
+    field = c.table.findChild(QLineEdit)
+    qtbot.waitUntil(field.hasFocus)
+    field.setText("保存テスト")
+    qtbot.keyClick(field, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert c.project.clips[1].name == "保存テスト"
     assert project.load(c.path) == c.project
-    assert not w._controller.backend.screenshot_requests
     assert c.close()
-    assert w.chapters.model.dirty and w._playlist_controller.entries == before
-    w.chapters.model.items = ()
-    w.close()
+    reopened = Composer()
+    qtbot.addWidget(reopened)
+    assert reopened.size() == c.size()

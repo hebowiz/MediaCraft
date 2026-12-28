@@ -12,7 +12,7 @@ from PySide6.QtGui import QImage
 from mediacraft.chapters.model import MS, SECOND
 from mediacraft.composer import mux, project
 from mediacraft.composer.model import Project
-from mediacraft.composer.preview import Adapter, PreviewBackend, PreviewWindow
+from mediacraft.composer.preview import PreviewPane
 from multich_media import make_movie
 
 TOOLS = os.getenv("MEDIACRAFT_TEST_COMPOSER")
@@ -93,12 +93,13 @@ def test_preview_native(tmp_path, qtbot, monkeypatch):
     assert project.load(path) == p
     cache = mux.generate(p, TOOLS)
     folder = cache.folder
-    manifest = dict(path=str(folder / "preview.mkv"), mapping=cache.mapping, preview=p.preview,
-                    main=p.main, audio=p.default_audio)
-    adapter = Adapter(manifest)
-    window = PreviewWindow(PreviewBackend(), preview=adapter)
-    qtbot.addWidget(window)
-    window.show()
+    pane = PreviewPane()
+    qtbot.addWidget(pane)
+    pane.resize(800, 550)
+    pane.show()
+    pane.open(p, cache, 0)
+    window = pane.player
+    adapter = window.preview
     ctrl = window.channels
     backend = ctrl.backend
     wait = qtbot.waitUntil
@@ -115,7 +116,7 @@ def test_preview_native(tmp_path, qtbot, monkeypatch):
         assert small(pix.pixelColor(580, 310)) and large(pix.pixelColor(250, 50))
 
     try:
-        wait(lambda: ctrl.plan is not None and len(window.chapters.model.items) == 2, timeout=15000)
+        wait(lambda: pane.ready and len(window.chapters.model.items) == 2, timeout=15000)
         plan = ctrl.plan
         print("3V4A", [(c.offset/MS, int(row["startNs"])/MS) for c,row in zip(clips, cache.mapping)])
         assert plan.duration == pytest.approx(5.96)
@@ -151,7 +152,6 @@ def test_preview_native(tmp_path, qtbot, monkeypatch):
         backend.pause()
         assert backend.is_paused()
     finally:
-        window.close()
+        assert pane.shutdown()
         qtbot.wait(100)
-        cache.cleanup()
     assert not folder.exists()

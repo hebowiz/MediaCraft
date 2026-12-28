@@ -8,6 +8,7 @@ from PySide6.QtGui import QAction
 
 class ChannelController(QObject):
     completed = Signal(int, object, object)
+    changing = Signal()
 
     def __init__(self, window):
         super().__init__(window)
@@ -88,6 +89,8 @@ class ChannelController(QObject):
             self.finished(exc)
 
     def probed(self, result):
+        if result is None and self.window.preview:
+            result = ValueError("プレビュー用のトラックを確認できません。")
         if isinstance(result, Exception):
             self.finished(result)
             return
@@ -119,6 +122,7 @@ class ChannelController(QObject):
             self.dialog.sync(plan)
             self.dialog.status.setText("変更を反映中…")
         self.request = plan
+        self.changing.emit()
         self.requested_at = monotonic()
         self.timer.start()
 

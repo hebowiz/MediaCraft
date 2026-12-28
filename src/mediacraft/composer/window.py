@@ -2,7 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSignalBlocker, Slot
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Slot
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
 from mediacraft.chapters.model import SECOND, MS
 from mediacraft.composer import mux, project
 from mediacraft.composer.model import Project
-from mediacraft.composer.session import Jobs, Session
+from mediacraft.composer.preview import PreviewPane
+from mediacraft.composer.session import Jobs
 from mediacraft.composer.timeline import Timeline, clock
 from mediacraft.ui.chapter_panel import ChapterDialog
+from mediacraft.ui.main_window import MainWindow
 
 
 def line(layout, *widgets):
@@ -43,15 +45,15 @@ def panel():
 
 
 class Composer(QMainWindow):
-    def __init__(self, player):
-        super().__init__(player, Qt.WindowType.Window)
-        self.player = player
+    def __init__(self, directory=""):
+        super().__init__()
+        self.directory = directory
         self.project = self.saved = Project()
         self.path = None
         self.undo = []
         self.issues = {}
         self.setAcceptDrops(True)
-        self.resize(1210, 780)
+        self.resize(1480, 880)
         self.setMinimumSize(950, 610)
         self.setStyleSheet("""
             QTableWidget, QListWidget { background:#15191f; border:1px solid #354351; }
@@ -64,21 +66,21 @@ class Composer(QMainWindow):
         """)
         self.jobs = Jobs(self)
         self.jobs.done.connect(self.completed, Qt.ConnectionType.QueuedConnection)
-        self.session = Session(self)
-        self.session.settings.connect(self.settings)
-        self.session.position.connect(self.position)
-        self.session.ended.connect(self.controls)
+        self.preview = PreviewPane()
+        self.preview.settings.connect(self.settings)
+        self.preview.position.connect(self.position)
+        self.preview.lock_changed.connect(self.controls)
         self.editor, layout = panel()
         layout.setContentsMargins(12, 8, 12, 6)
         main, outer = panel()
         self.setCentralWidget(main)
         outer.addWidget(self.editor, 1)
-        menu = self.menuBar().addMenu("プロジェクト")
+        self.project_menu = self.menuBar().addMenu("プロジェクト")
         self.shortcuts = {}
         for name, key, fn in (("新規", "Ctrl+N", self.new), ("開く…", "Ctrl+O", self.open_project),
                               ("保存", "Ctrl+S", self.save), ("名前を付けて保存…", "Ctrl+Shift+S", self.save_as),
                               ("元に戻す", "Ctrl+Z", self.revert), ("閉じる", "Ctrl+W", self.close)):
-            action = menu.addAction(name + "\t" + key)
+            action = self.project_menu.addAction(name + "\t" + key)
             self.shortcuts[QKeySequence(key)] = action
             action.triggered.connect(fn)
         self.summary = QLabel()
@@ -86,15 +88,25 @@ class Composer(QMainWindow):
         self.refresh_button = button("プレビュー更新", self.refresh)
         self.refresh_button.setObjectName("primary")
         self.undo_button = button("元に戻す", self.revert)
-        line(layout, button("＋ 素材を追加", self.browse), button("再リンク…", self.relink),
+        self.toolbar, tools = panel()
+        layout.addWidget(self.toolbar)
+        line(tools, button("＋ 素材を追加", self.browse), button("再リンク…", self.relink),
              button("素材を削除", lambda: self.remove(True)), button("保存", self.save),
              self.undo_button, None, self.summary, self.refresh_button)
         vertical = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(vertical, 1)
         upper = QSplitter()
         vertical.addWidget(upper)
+        side = QSplitter(Qt.Orientation.Vertical)
+        upper.addWidget(side)
+        upper.addWidget(self.preview)
         left, tl = panel()
-        upper.addWidget(left)
+        side.addWidget(left)
+        label = QLabel("トラック")
+        label.setObjectName("heading")
+        line(tl, label, None,
+             button("素材 ↑", lambda: self.reorder(-1, True)), button("素材 ↓", lambda: self.reorder(1, True)),
+             button("CH ↑", lambda: self.reorder(-1)), button("CH ↓", lambda: self.reorder(1)))
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(["採用", "種別", "素材 / トラック", "CH名", "言語", "役割", "開始", "終了"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -103,26 +115,30 @@ class Composer(QMainWindow):
                                    QAbstractItemView.EditTrigger.EditKeyPressed)
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setShowGrid(False)
-        for i, width in enumerate((49, 55, 165, 125, 63, 66, 103, 103)):
+        self.table.setWordWrap(False)
+        self.table.setMinimumHeight(102)
+        self.table.horizontalHeader().setMinimumSectionSize(40)
+        for i, width in enumerate((42, 46, 128, 112, 46, 48, 98, 98)):
             self.table.setColumnWidth(i, width)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setMinimumSectionSize(43)
         tl.addWidget(self.table)
         self.table.itemChanged.connect(self.edit)
         self.table.currentCellChanged.connect(self.select)
         line(tl, button("基準映像にする", self.reference), button("既定音声にする", self.default_audio),
-             None, button("素材 ↑", lambda: self.reorder(-1, True)), button("素材 ↓", lambda: self.reorder(1, True)),
-             button("CH ↑", lambda: self.reorder(-1)), button("CH ↓", lambda: self.reorder(1)),
-             button("CH削除", lambda: self.remove(False)))
+             None, button("CH削除", lambda: self.remove(False)))
         right, rl = panel()
-        upper.addWidget(right)
-        line(rl, QLabel("チャプター"), None, button("基準から取り込む", self.import_chapters))
+        side.addWidget(right)
+        label = QLabel("チャプター")
+        label.setObjectName("heading")
+        line(rl, label, None, button("基準から取り込む", self.import_chapters),
+             button("＋ 追加", self.add_marker), button("編集", self.edit_marker), button("削除", self.remove_marker))
         self.markers = QListWidget()
+        self.markers.setMinimumHeight(46)
         self.markers.itemClicked.connect(lambda _: self.seek(self.project.chapters[self.markers.currentRow()].start_ns))
         self.markers.itemDoubleClicked.connect(lambda _: self.edit_marker())
         rl.addWidget(self.markers)
-        line(rl, button("＋ 追加", self.add_marker), button("編集", self.edit_marker), button("削除", self.remove_marker))
-        upper.setSizes([900, 250])
+        upper.setSizes([680, 770])
+        side.setSizes([310, 170])
         lower, bl = panel()
         vertical.addWidget(lower)
         self.group = QCheckBox("素材単位")
@@ -135,6 +151,7 @@ class Composer(QMainWindow):
         self.offset.setMinimumWidth(135)
         self.offset.editingFinished.connect(self.adjust)
         self.timeline = Timeline()
+        self.timeline.setMinimumHeight(132)
         self.timeline.selected.connect(self.table.selectRow)
         self.timeline.moved.connect(self.move_clip)
         self.timeline.seek.connect(self.seek)
@@ -147,7 +164,19 @@ class Composer(QMainWindow):
              button("−", lambda: self.timeline.zoom(.65)), button("＋", lambda: self.timeline.zoom(1.55)),
              button("全体", lambda: self.timeline.zoom(1, True)))
         bl.addWidget(self.timeline)
-        vertical.setSizes([340, 300])
+        vertical.setSizes([490, 260])
+        self.edit_panels = (self.toolbar, side, lower)
+        self.splitters = {"vertical": vertical, "upper": upper, "side": side}
+        prefs = QSettings()
+        if prefs.contains("composer/geometry"):
+            self.restoreGeometry(prefs.value("composer/geometry"))
+        else:
+            area = self.screen().availableGeometry()
+            self.resize(min(self.width(), area.width()-40), min(self.height(), area.height()-70))
+        for name, splitter in self.splitters.items():
+            splitter.setChildrenCollapsible(False)
+            if prefs.contains("composer/" + name):
+                splitter.restoreState(prefs.value("composer/" + name))
         self.status = QLabel("動画・音声をここにドロップしてください。CH名と言語は表をダブルクリックして編集できます。")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -158,16 +187,15 @@ class Composer(QMainWindow):
         bar = line(outer, self.status, self.progress, self.cancel_button)
         bar.setContentsMargins(12, 0, 12, 6)
         bar.setStretch(0, 1)
-        self.session.message.connect(self.notice)
+        self.preview.message.connect(self.notice)
         self.jobs.progress.connect(self.progress.setValue)
         self.render(fit=True)
         self.controls()
 
     def keyPressEvent(self, event):
-        # Text editors handle their own keys first. Player-wide shortcuts are
-        # suppressed for this window in MainWindow.eventFilter.
+        # Text edits handle their own undo before project shortcuts.
         action = self.shortcuts.get(QKeySequence(event.keyCombination()))
-        if action and not self.jobs.busy:
+        if action and self.project_menu.isEnabled():
             action.trigger()
             event.accept()
             return
@@ -183,11 +211,13 @@ class Composer(QMainWindow):
 
     def controls(self):
         busy = self.jobs.busy
-        self.menuBar().setEnabled(not busy)
-        self.editor.setEnabled(not busy)
+        editable = not busy and not self.preview.locked
+        self.project_menu.setEnabled(editable)
+        for panel in self.edit_panels:
+            panel.setEnabled(editable)
+        self.preview.setEnabled(not busy)
         self.cancel_button.setVisible(busy)
         self.progress.setVisible(busy)
-        self.refresh_button.setEnabled(not (self.session.running and self.session.stale))
 
     def start(self, text, fn, callback):
         if self.jobs.busy:
@@ -293,7 +323,7 @@ class Composer(QMainWindow):
             self.undo.append(self.project)
             self.undo = self.undo[-100:]
         self.project = updated
-        self.session.dispose()
+        self.preview.dispose()
         self.controls()
         self.notice("未反映の変更があります。「プレビュー更新」で同期を確認してください。")
         self.render(key, fit)
@@ -375,8 +405,8 @@ class Composer(QMainWindow):
 
     def seek(self, ns):
         self.position(ns / SECOND)
-        if self.session.running and not self.session.stale and 0 <= ns < self.project.duration:
-            self.session.send(seek=ns / SECOND)
+        if 0 <= ns < self.project.duration:
+            self.preview.seek(ns / SECOND)
 
     def import_chapters(self):
         if not self.project.main:
@@ -410,12 +440,12 @@ class Composer(QMainWindow):
             self.change(replace(self.project, chapters=items[:i]+items[i+1:]))
 
     def dragEnterEvent(self, event):
-        if not self.jobs.busy and any(u.isLocalFile() for u in event.mimeData().urls()):
+        if not self.jobs.busy and not self.preview.locked and any(u.isLocalFile() for u in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if paths and not self.jobs.busy:
+        if paths and not self.jobs.busy and not self.preview.locked:
             event.acceptProposedAction()
             if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".mcproj":
                 self.read(Path(paths[0]))
@@ -423,12 +453,12 @@ class Composer(QMainWindow):
                 self.add(paths)
 
     def browse(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", "", self.player.MEDIA_FILTER)
+        paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", "", MainWindow.MEDIA_FILTER)
         if paths:
             self.add(paths)
 
     def add(self, paths):
-        directory = self.player._settings.mkvtoolnix_directory()
+        directory = self.directory
         def inspect(cancel):
             results = []
             for path in paths:
@@ -452,7 +482,7 @@ class Composer(QMainWindow):
 
     def link(self, path):
         old = self.project.source(self.current.source_id)
-        directory = self.player._settings.mkvtoolnix_directory()
+        directory = self.directory
         def accept(new):
             self.issues.pop(old.source_id, None)
             self.change(replace(self.project, sources=tuple(new if s == old else s for s in self.project.sources)))
@@ -460,7 +490,16 @@ class Composer(QMainWindow):
         self.start("再リンク先の内容を照合中…",
                    lambda cancel: old.relink(mux.inspect(path, directory, cancel)), accept)
 
+    def commit_input(self):
+        # A shortcut can arrive before the active delegate commits its text.
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            self.table.setFocus()
+        if self.offset.hasFocus():
+            self.offset.interpretText()
+            self.adjust()
+
     def confirm(self):
+        self.commit_input()
         if self.project == self.saved:
             return True
         b = QMessageBox.StandardButton
@@ -469,7 +508,7 @@ class Composer(QMainWindow):
         return answer == b.Discard or (answer == b.Save and self.save())
 
     def replace_project(self, data, path, issues):
-        self.session.dispose()
+        self.preview.dispose(clear=True)
         self.project = self.saved = data
         self.path = path
         self.issues = issues
@@ -516,6 +555,7 @@ class Composer(QMainWindow):
         return self.write(self.path) if self.path else self.save_as()
 
     def write(self, path):
+        self.commit_input()
         try:
             project.save(self.project, path)
         except (OSError, ValueError) as exc:
@@ -531,33 +571,32 @@ class Composer(QMainWindow):
         if self.jobs.busy:
             return
         p = self.project
-        directory = self.player._settings.mkvtoolnix_directory()
+        directory = self.directory
         if not p.main:
             self.notice("基準映像を指定してください。")
             return
-        if self.session.cache:
+        if self.preview.ready:
             try:
                 for s in p.sources:
                     s.check()
             except ValueError as exc:
-                self.session.dispose()
+                self.preview.dispose()
                 self.error(exc)
                 return
-            self.launch(self.session.cache)
+            self.launch(self.preview.cache)
             return
         self.start("一時MKVを作成・検証中…", lambda cancel: mux.generate(
             p, directory, cancel, self.jobs.progress.emit), self.launch)
 
     def launch(self, cache):
-        self.session.cache = cache
         ns = min(max(0, self.timeline.cursor_ns), max(0, self.project.duration - MS))
-        self.notice("同じ編集内容のプレビューを再表示しました。" if self.session.running
-                    else "同期プレビューを開いています…")
-        self.session.open(self.project, ns / SECOND)
+        self.notice("プレビュー更新済み" if self.preview.ready else "同期プレビューを読み込んでいます…")
+        try:
+            self.preview.open(self.project, cache, ns / SECOND)
+        except (ValueError, RuntimeError) as exc:
+            self.preview.fail(str(exc))
 
     def settings(self, state):
-        if not self.session.ready and not self.project.preview:
-            return
         self.project = replace(self.project, preview=state)
         self.title()
 
@@ -567,14 +606,19 @@ class Composer(QMainWindow):
             self.notice("中止処理の完了後に閉じてください。")
             event.ignore()
             return
-        if not self.confirm():
+        if self.preview.locked and self.preview.player and self.preview.player.channels.busy:
+            self.notice("再生構成の変更後に閉じてください。")
             event.ignore()
             return
-        self.session.dispose()
-        if self.session.running and not self.session.child.waitForFinished(4000):
-            self.notice("プレビューの終了を待っています。プレビューを閉じてから再度お試しください。")
+        if self.preview.ready and self.preview.locked:
+            self.notice("設定の反映後に閉じてください。")
             event.ignore()
             return
-        self.player.composer = None
-        self.deleteLater()
+        if not self.confirm() or not self.preview.shutdown():
+            event.ignore()
+            return
+        prefs = QSettings()
+        prefs.setValue("composer/geometry", self.saveGeometry())
+        for name, splitter in self.splitters.items():
+            prefs.setValue("composer/" + name, splitter.saveState())
         event.accept()

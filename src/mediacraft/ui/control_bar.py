@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QVBoxLayout,
     QWidget,
@@ -34,8 +35,9 @@ class ControlBar(QWidget):
 
     SPEEDS = (0.10, 0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 3.00, 4.00)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, preview=False) -> None:
         super().__init__(parent)
+        self._preview = preview
         self._duration = 0.0
         self._seeking = False
         self._frame_inspection = False
@@ -148,8 +150,9 @@ class ControlBar(QWidget):
         transport_row.addWidget(self.repeat_button)
         transport_row.addWidget(self.frame_back_button)
         transport_row.addWidget(self.frame_forward_button)
-        transport_row.addWidget(self.time_label)
-        transport_row.addWidget(self.frame_label)
+        if not preview:
+            transport_row.addWidget(self.time_label)
+            transport_row.addWidget(self.frame_label)
         transport_row.addStretch(1)
         transport_row.addWidget(self.speed_combo)
         transport_row.addWidget(self.mute_button)
@@ -160,6 +163,22 @@ class ControlBar(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 10)
         layout.addWidget(self.seek_slider)
+        if preview:
+            for button in (self.shuffle_button, self.repeat_button, self.previous_button,
+                           self.next_button, self.fullscreen_button):
+                button.hide()
+            for button in (self.play_button, self.stop_button, self.frame_back_button,
+                           self.frame_forward_button, self.mute_button):
+                button.setFixedSize(32, 30)
+            transport_row.setSpacing(4)
+            layout.setContentsMargins(4, 3, 4, 3)
+            self.volume_slider.setFixedWidth(70)
+            labels = QHBoxLayout()
+            labels.addWidget(self.time_label)
+            self.frame_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.frame_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            labels.addWidget(self.frame_label, 1)
+            layout.addLayout(labels)
         layout.addLayout(transport_row)
 
         self.shuffle_button.clicked.connect(self.shuffle_requested.emit)
@@ -181,7 +200,7 @@ class ControlBar(QWidget):
         if not self._seeking:
             value = int((position / duration) * self.seek_slider.maximum()) if duration else 0
             self.seek_slider.setValue(max(0, min(self.seek_slider.maximum(), value)))
-        formatter = format_time_millis if self._frame_inspection else format_time
+        formatter = format_time_millis if self._preview or self._frame_inspection else format_time
         self.time_label.setText(f"{formatter(position)} / {formatter(duration)}")
         self.seek_slider.set_ab_points(
             self._ab_start,
