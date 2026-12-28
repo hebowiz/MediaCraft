@@ -50,7 +50,7 @@ class Engine:
         b._configure_dll_search_path()
         b._mpv_module = importlib.import_module("mpv")
         opts = (dict(wid=str(window_id), audio="no", hwdec="auto-safe") if kind == "video"
-                else dict(video="no", ao="null"))
+                else dict(video="no", ao="null", ao_null_buffer=.08))
         self.p = b._player = b._mpv_module.MPV(
             **opts, idle=True, keep_open=True, pause=True, mute=True,
             config=False, load_scripts=False, osc=False, sub="no",
@@ -189,6 +189,12 @@ class Engine:
         p = self.p
         if op == "get_state":
             self.monitor()
+            if data.get("probeFrame") and self.kind == "video" and self.active:
+                image = p.command("screenshot-raw", "video")
+                if image["format"] != "bgr0":
+                    raise ValueError("Unexpected frame format")
+                center = image["stride"] * (image["h"]//2) + 4*(image["w"]//2)
+                return dict(self.state(), bgr=list(image["data"][center:center+3]))
         elif op == "release":
             self.release()
         elif op == "set_output_device":
@@ -196,6 +202,7 @@ class Engine:
         elif op == "load":
             self.load(data)
         elif op == "set_mute":
+            self.check_output()
             self.muted = bool(data["mute"])
             p.mute = self.muted or not self.active or p.pause
         elif op == "set_volume":

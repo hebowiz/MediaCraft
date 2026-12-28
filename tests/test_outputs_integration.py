@@ -4,7 +4,7 @@ from pathlib import Path
 from time import perf_counter
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from mediacraft.chapters import service
@@ -55,7 +55,8 @@ def load(qtbot, w, path):
 
 def wait(qtbot, workers, pred, timeout=20000):
     def check():
-        assert not any(w.failure for w in workers), [(w.worker_id, w.failure) for w in workers]
+        if any(w.failure for w in workers):
+            raise RuntimeError([(w.worker_id, w.failure) for w in workers])
         return all(bool(w.snapshot) and pred(w.snapshot) for w in workers)
     try:
         qtbot.waitUntil(check, timeout=timeout)
@@ -83,6 +84,17 @@ def test_control(window, qtbot, tmp_path):
     assert abs(w.channels.plan.offset-.4) < .001
     player.seek_absolute(2.)
     wait(qtbot, workers, lambda s: abs((s["position"] or 0)-2) < .11)
+    import ctypes
+    for worker, index in zip(workers[:2], [2, 0]):
+        user = ctypes.windll.user32
+        user.FindWindowW.restype = ctypes.c_void_p
+        handle = user.FindWindowW(None, f"MediaCraft • Video {worker.processId()}")
+        assert handle and user.IsWindowVisible(ctypes.c_void_p(handle))
+        worker.submit("get_state", probeFrame=True)
+        wait(qtbot, [worker], lambda s: "bgr" in s)
+        pixel = worker.snapshot["bgr"]
+        print("center BGR", pixel)
+        assert pixel[index] > 220 and sum(pixel)-pixel[index] < 30
     player.toggle_play_pause()
     wait(qtbot, workers, lambda s: s["playbackState"] == "playing" and s["position"] > 2.2)
     player.set_speed(1.25)
@@ -139,9 +151,7 @@ def test_routing(window, qtbot, tmp_path):
     assert len(names) == len(set(names)) == 2
     video, audio = load(qtbot, window, sample(tmp_path))
     w = window.outputs
-    w.suspended = True
     # Discover endpoint IDs before assigning any track.
-    w.suspended = False
     workers = [w.add(i, Route("audio", "", mute=False)) for i in range(2)]
     wait(qtbot, workers, lambda s: bool(s.get("devices")))
     with ExitStack() as cleanup:
@@ -195,19 +205,17 @@ def test_routing(window, qtbot, tmp_path):
 @pytest.mark.skipif(not os.getenv("OUTPUT_SECONDS"), reason="long performance run")
 def test_profile(window, qtbot, tmp_path):
     import psutil
-    from PySide6.QtCore import QTimer
-    import statistics
     import json
 
     seconds = int(os.environ["OUTPUT_SECONDS"])
     video, audio = load(qtbot, window, sample(tmp_path, multi=True, duration=max(900, seconds+120)))
+    qtbot.waitUntil(window.chapter_readers_idle, timeout=30000)
     player = window._controller
     coordinator = window.outputs
     ticks = []
     heartbeat = QTimer(window, interval=16)
     heartbeat.timeout.connect(lambda: ticks.append(perf_counter()))
     heartbeat.start()
-    handles = []
     routes = [Route("video", video[1]), Route("video", video[2]),
               Route("audio", audio[0], "null", mute=False), Route("audio", audio[2], "null", mute=False)]
 
@@ -256,6 +264,35 @@ def test_profile(window, qtbot, tmp_path):
         wait(qtbot, children, lambda s: s["playbackState"] == "playing" and s["position"] > 2.04)
         row["start_ms"] = round((perf_counter()-start)*1000, 2)
         delta("start")
+        if os.getenv("OUTPUT_GPU"):
+            # Read counters outside the GUI process. Only numeric owned PIDs
+            # enter this fixed query. Report each hardware engine separately.
+            import subprocess
+            ids = "|".join(str(p.pid) for p in processes)
+            query = r"""
+            $ErrorActionPreference = 'Stop'
+            $paths = (Get-Counter -ListSet 'GPU Engine').PathsWithInstances |
+              Where-Object { $_ -match 'pid_(PIDS)_.*\\Utilization Percentage$' }
+            if (-not $paths) { throw 'No owned GPU counters' }
+            Get-Counter -Counter $paths -MaxSamples 3 |
+              ForEach-Object {
+                $_.CounterSamples | ForEach-Object {
+                  if ($_.InstanceName -match '^pid_(PIDS)_(.*_engtype_.*)$' -and $_.CookedValue -gt 0) {
+                    [PSCustomObject]@{Engine=$Matches[2]; Load=$_.CookedValue}
+                  }
+                }
+              } | Group-Object Engine | ForEach-Object {
+                $load = ($_.Group | Measure-Object Load -Sum).Sum / 3
+                [PSCustomObject]@{Engine=$_.Name; Average=[Math]::Round($load, 3)} |
+                  ConvertTo-Json -Compress
+              }
+            """.replace("PIDS", ids)
+            with subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", query],
+                                  stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as counters:
+                qtbot.waitUntil(lambda: counters.poll() is not None, timeout=25000)
+                assert counters.returncode == 0
+                row["gpu"] = [json.loads(line) for line in counters.stdout]
+                assert row["gpu"]
         ticks.clear()
         for proc in processes:
             proc.cpu_percent()
@@ -276,7 +313,7 @@ def test_profile(window, qtbot, tmp_path):
         start = perf_counter()
         player.seek_absolute(2)
         qtbot.waitUntil(lambda: player.backend.settled_position() == 2)
-        wait(qtbot, children, lambda s: abs((s["position"] or 0)-2) < .5)
+        wait(qtbot, children, lambda s: abs((s["position"] or 0)-2) < .11)
         row["seek_ms"] = round((perf_counter()-start)*1000, 2)
         delta("seek")
         row["ipc_ms"] = data
@@ -285,5 +322,135 @@ def test_profile(window, qtbot, tmp_path):
             child.shutdown()
         qtbot.waitUntil(lambda: not coordinator.workers, timeout=6000)
         assert not any(x.failure for x in children)
+    # Warm up the same main decoder, probes and caches before comparing CPU.
+    if "0" in os.getenv("OUTPUT_CASES", "0ABCDE"):
+        measure("warmup", [], 5)
     for label, indices in zip("0ABCDE", ([], [0], [0, 1], [2], [2, 3], [0, 1, 2, 3])):
-        measure(label, indices, seconds if label == "E" else 4)
+        if label in os.getenv("OUTPUT_CASES", "0ABCDE"):
+            measure(label, indices, seconds if label == "E" else 4)
+
+
+def test_save_and_navigation(window, qtbot, tmp_path):
+    w = window
+    path = sample(tmp_path)
+    video, audio = load(qtbot, w, path)
+    qtbot.waitUntil(lambda: w.chapters.snapshot is not None)
+    players = [w.outputs.add("v", Route("video", video[1])),
+               w.outputs.add("a", Route("audio", audio[1], "null"))]
+    ctrl = w._controller
+    ctrl.seek_absolute(2)
+    def restored():
+        wait(qtbot, players, lambda s: abs((s["position"] or 0)-2) < .001)
+        assert [p.snapshot["trackUid"] for p in players] == [video[1], audio[1]]
+        assert abs(ctrl.backend.position()-2) < .001
+    restored()
+    with pytest.raises(OSError):
+        service.exclusive(path)
+    w.chapters.add()
+    assert w.chapters.model.dirty
+    for save in (w.chapters.save, w.channels.save):
+        generation = players[0].generation
+        save()
+        assert w.chapters.session
+        qtbot.waitUntil(lambda: w.chapters.session is None, timeout=35000)
+        assert not w.chapters.model.dirty
+        assert all(p.generation > generation for p in players)
+        restored()
+    assert attachments.inspect(path).raw
+    assert len(ctrl.backend.chapters()) == 2
+    ctrl.seek_absolute(4)
+    wait(qtbot, players, lambda s: abs((s["position"] or 0)-4) < .001)
+    assert w.chapters.jump(1) == 2.
+    restored()
+    w._frame_controller.set_inspection_mode(True)
+    w._request_frame_step(1)
+    qtbot.waitUntil(lambda: ctrl.backend.settled_position() == 2.04)
+    wait(qtbot, players, lambda s: abs((s["position"] or 0)-2.04) < .034)
+    print("frame at 25 fps -> 30 fps & audio", [x.snapshot["position"] for x in players])
+    w._frame_controller.set_inspection_mode(False)
+    ctrl.set_ab_loop(2., 3.)
+    ctrl.toggle_play_pause()
+    wait(qtbot, players, lambda s: s["playbackState"] == "playing" and s["position"] > 2.55)
+    wait(qtbot, players, lambda s: s["playbackState"] == "playing" and s["position"] < 2.45)
+    ctrl.set_ab_loop(None, None)
+    ctrl.seek_absolute(10.6)
+    wait(qtbot, players, lambda s: s["playbackState"] == "outside")
+    assert not ctrl.backend.has_ended()
+    ctrl.toggle_play_pause()
+    # No worker track may silently carry over to another MKV.
+    other = sample(tmp_path, multi=True)
+    load(qtbot, w, other)
+    qtbot.waitUntil(w.outputs.released)
+    service.exclusive(path)
+    for item in [path, other, path]:
+        load(qtbot, w, item)
+    ctrl.seek_absolute(2)
+    restored()
+    service.exclusive(other)
+
+
+def test_faults(window, qtbot, tmp_path):
+    import psutil
+    video, audio = load(qtbot, window, sample(tmp_path, duration=35))
+    player = window._controller
+    player.toggle_play_pause()
+    o = window.outputs
+    survivor = o.add("survivor", Route("audio", audio[0], "null"))
+    wait(qtbot, [survivor], lambda s: s["playbackState"] == "playing")
+    for fault in ("init", "missing", "pipe", "crash", "load-timeout", "hung"):
+        before = player.backend.position()
+        child = o.add(fault, Route("invalid" if fault == "init" else "audio", audio[1],
+                                  "wasapi/{0000}" if fault == "missing" else "null"))
+        if fault == "load-timeout":
+            # Expire the same watchdog in flight, without an artificial decoder stall.
+            child.changed.connect(lambda op: QTimer.singleShot(0, child.expired)
+                                  if op == "set_mute" else None)
+        elif fault not in ("init", "missing"):
+            wait(qtbot, [child], lambda s: s["playbackState"] == "playing")
+            if fault == "pipe":
+                child.closeWriteChannel()
+            elif fault == "crash":
+                child.kill()
+            else:
+                proc = psutil.Process(child.processId())
+                proc.suspend()
+                try:
+                    child.shutdown()
+                    qtbot.waitUntil(lambda: fault not in o.workers, timeout=6000)
+                finally:
+                    if proc.is_running():
+                        proc.resume()
+        qtbot.waitUntil(lambda: fault not in o.workers, timeout=7000)
+        print(fault, child.failure, child.abnormal)
+        assert child.failure, fault
+        if fault == "load-timeout":
+            assert child.failure == "Timeout: load"
+        if fault == "hung":
+            assert not proc.is_running() and child.failure == "Close timeout"
+        assert player.backend.position() > before and not survivor.failure
+    survivor.shutdown()
+    qtbot.waitUntil(lambda: not o.workers)
+    assert survivor.closed and not survivor.failure
+
+
+def test_remux(window, qtbot, tmp_path):
+    import subprocess
+    src = sample(tmp_path)
+    dest = tmp_path / "reordered.mkv"
+    subprocess.run([Path(TOOLS) / "mkvmerge.exe", "-q", "-o", dest,
+                    "--track-order", "0:1,0:0,0:3,0:2", src], check=True)
+    v, a = load(qtbot, window, src)
+    workers = [window.outputs.add("v", Route("video", v[1])),
+               window.outputs.add("a", Route("audio", a[1], "null"))]
+    wait(qtbot, workers, lambda s: s["position"] is not None)
+    for path in (dest, src, dest):
+        videos, sounds = load(qtbot, window, path)
+        assert videos == (v if path == src else v[::-1])
+        assert sounds == (a if path == src else a[::-1])
+        wait(qtbot, workers, lambda s: s["position"] is not None)
+        assert [x.snapshot["trackUid"] for x in workers] == [v[1], a[1]]
+        assert all(x.source[0] == path for x in workers)
+    workers[0].route.uid = v[0]
+    workers[1].route.uid = a[0]
+    wait(qtbot, workers, lambda s: s["trackUid"] in (v[0], a[0]) and s["position"] is not None)
+    service.exclusive(src)

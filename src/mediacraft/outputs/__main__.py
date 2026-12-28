@@ -58,7 +58,7 @@ def serve(kind, requests, done, visible, window_id):
                 break
             if op == "initialize" and not engine:
                 engine = Engine(kind, window_id, visible, cancel)
-                state = dict(engine.state(), devices=devices(engine.p) if kind == "audio" else {})
+                state = dict(engine.state(), pid=os.getpid(), devices=devices(engine.p) if kind == "audio" else {})
             elif engine:
                 state = engine.execute(op, msg)
             else:

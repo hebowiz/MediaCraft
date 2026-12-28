@@ -31,10 +31,16 @@ class PlaybackWorker(QProcess):
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONPATH", str(Path(__file__).resolve().parents[2]))
         env.insert("PYTHONUTF8", "1")
+        # Windows venv's redirector otherwise leaves QProcess owning only the
+        # launcher, not the decoder. Preserve venv paths but start CPython directly.
+        executable = sys.executable
+        if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+            executable = sys._base_executable
+            env.insert("__PYVENV_LAUNCHER__", sys.executable)
         self.setProcessEnvironment(env)
         self.started.connect(lambda: self.submit("initialize"))
         self.timeout.start(15000)
-        self.start(sys.executable, ["-P", "-m", "mediacraft.outputs", kind])
+        self.start(executable, ["-P", "-m", "mediacraft.outputs", kind])
 
     def submit(self, op, **data):
         if self.closing:
@@ -87,6 +93,9 @@ class PlaybackWorker(QProcess):
                 self.pending = None
                 self.elapsed_ms = 1000 * (perf_counter()-at)
                 if op == "initialize":
+                    if reply["pid"] != self.processId():
+                        self.fail("Unexpected child PID")
+                        continue
                     self.devices = reply["devices"]
                 self.snapshot = reply
                 self.changed.emit(op)
@@ -123,13 +132,17 @@ class PlaybackWorker(QProcess):
             self.failure = self.errorString()
             self.finished_process(-1, QProcess.ExitStatus.CrashExit)
         elif not self.closing:
-            self.fail(self.errorString())
+            if error == QProcess.ProcessError.Crashed:
+                self.failure = self.errorString()
+            else:
+                self.fail(self.errorString())
 
     def finished_process(self, code, status):
+        expected = self.closing
         self.receive()
         self.timeout.stop()
         self.closing = True
-        if code or status == QProcess.ExitStatus.CrashExit or not self.closed:
+        if code or status == QProcess.ExitStatus.CrashExit or not self.closed or not expected:
             self.abnormal = True
             self.failure = self.failure or f"Unexpected worker exit ({code})"
         self.ended.emit()
