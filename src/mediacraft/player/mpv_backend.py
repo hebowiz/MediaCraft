@@ -153,7 +153,13 @@ class MpvBackend(PlayerBackend):
             active = p.lavfi_complex or ""
             # Different video keyframe positions can otherwise cause a
             # seek to land on the next GOP of the reference track.
-            p.hr_seek_demuxer_offset = target.preroll if "[vo]" in filters else 0
+            # When disconnecting a composite, its last demux position may
+            # still refer to the other video's keyframe. Keep the preroll
+            # through this exact seek, then return to the single-video path.
+            disconnecting = "[vo]" in active and "[vo]" not in filters
+            preroll = target or previous
+            p.hr_seek_demuxer_offset = (preroll.preroll if preroll and
+                                        ("[vo]" in filters or disconnecting) else 0)
             p.hwdec = "no" if "[vo]" in filters else "auto-safe"
             if active != filters:
                 p.lavfi_complex = filters
@@ -185,6 +191,8 @@ class MpvBackend(PlayerBackend):
                             logger.debug("CH target=%s PTS=%s restart=%s", dest, actual, self._restarts)
                             if actual is None or abs(actual - dest) > .001:
                                 raise BackendError(f"シーク位置が一致しません。要求 {dest} 秒、実測 {actual} 秒")
+                        if disconnecting:
+                            p.hr_seek_demuxer_offset = 0
                         return
             logger.warning("CH connection failed: expected=%s selected=%s seeking=%s aid=%s vid=%s",
                            expected, selected, p.seeking, p.aid, p.vid)

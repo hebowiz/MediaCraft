@@ -135,3 +135,25 @@ def test_rollback_keeps_previous_plan_and_pause():
     assert backend._plan == plan and not backend.is_paused()
     assert backend.tracks() == {"aid": 1, "vid": 1, "sid": 3}
     assert backend._player.hwdec == "auto-safe"
+
+
+def test_disconnect_keeps_preroll_until_position_verified():
+    target = sample()
+    composite = replace(target, inset=Inset(target.tracks[2]))
+    observed = []
+
+    class Player:
+        aid, sid, vid = 1, False, False
+        pause, seeking, time_pos = True, False, 2.
+        lavfi_complex = graph(composite)
+        track_list = [dict(type=t.kind, id=t.id, selected=True) for t in target.tracks[:2]]
+
+        def command(self, *args):
+            observed.append((self.hr_seek_demuxer_offset, args))
+
+    backend = MpvBackend()
+    backend._player = Player()
+    backend._plan = composite
+    backend.apply_channels(target)
+    assert observed == [(target.preroll, ("seek", 2., "absolute", "exact"))]
+    assert backend._player.hr_seek_demuxer_offset == 0
