@@ -229,9 +229,15 @@ class VideoWidget(QFrame):
         else:
             event.ignore()
 
+    def cancel_click(self):
+        self._click_timer.stop()
+
+    def schedule_click(self):
+        self._click_timer.start()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._click_timer.start()
+            self.schedule_click()
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:

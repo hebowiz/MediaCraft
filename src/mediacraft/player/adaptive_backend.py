@@ -50,6 +50,9 @@ class AdaptiveBackend(PlayerBackend):
     def apply_channels(self, plan):
         self._active.apply_channels(plan)
 
+    def video_margins(self):
+        return self._active.video_margins()
+
     def tracks(self) -> dict:
         return self._active.tracks()
 

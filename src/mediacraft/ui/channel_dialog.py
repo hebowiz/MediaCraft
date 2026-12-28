@@ -1,12 +1,13 @@
 from dataclasses import replace
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QGroupBox,
-    QLabel, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from mediacraft.player.channels import Inset, Strip
+from mediacraft.player.channels import Inset, Strip, inset_rect
 
 
 class ChannelDialog(QDialog):
@@ -54,7 +55,8 @@ class ChannelDialog(QDialog):
         self.pip.toggled.connect(self.changed)
         self.swap = QPushButton("映像を入れ替え")
         self.swap.setAutoDefault(False)
-        self.swap.clicked.connect(self.exchange)
+        self.swap.clicked.connect(self.controller.exchange)
+        self.swap.setToolTip("小画面をダブルクリックしても映像を入れ替えられます。")
         form.addRow(self.pip, self.swap)
         self.sub = self.combo(form, "小画面", self.videos)
         self.sub.currentIndexChanged.disconnect(self.changed)
@@ -62,15 +64,51 @@ class ChannelDialog(QDialog):
         self.corner = QComboBox()
         for name, code in [("右下", "br"), ("左下", "bl"), ("右上", "tr"), ("左上", "tl")]:
             self.corner.addItem(name, code)
+        self.corner.addItem("自由配置", "custom")
+        self.custom_position = (0., 0.)
+        self.corner.setToolTip("映像上で小画面をドラッグして移動、辺や隅をドラッグして拡大・縮小できます。")
         self.corner.currentIndexChanged.connect(self.changed)
         form.addRow("位置", self.corner)
-        self.percent = QSpinBox()
+        self.percent = QDoubleSpinBox()
         self.percent.setRange(15, 55)
         self.percent.setSuffix(" %")
         self.percent.setValue(30)
         self.percent.valueChanged.connect(self.changed)
         form.addRow("幅", self.percent)
+        row = QHBoxLayout()
+        self.border = QCheckBox("枠線を表示")
+        self.border.setChecked(True)
+        self.border_color = QPushButton()
+        self.border_color.setAutoDefault(False)
+        self.border_color.setToolTip("枠線の色を選択")
+        self.border_color.clicked.connect(self.choose_color)
+        self.set_color("#FFFFFF")
+        self.border_width = QSpinBox()
+        self.border_width.setRange(1, 4)
+        self.border_width.setValue(2)
+        self.border_width.setSuffix(" px")
+        self.border_width.setAccessibleName("枠線の太さ")
+        self.border_width.setToolTip("基準映像のピクセル数（小画面の内側）")
+        self.border.toggled.connect(self.border_color.setEnabled)
+        self.border.toggled.connect(self.border_width.setEnabled)
+        self.border.toggled.connect(self.changed)
+        self.border_width.valueChanged.connect(self.changed)
+        for widget in (self.border, self.border_color, self.border_width):
+            row.addWidget(widget)
+        form.addRow("枠線", row)
         return box
+
+    def set_color(self, value):
+        swatch = QPixmap(16, 16)
+        swatch.fill(QColor(value))
+        self.border_color.setIcon(QIcon(swatch))
+        self.border_color.setText(value.upper())
+
+    def choose_color(self):
+        color = QColorDialog.getColor(QColor(self.border_color.text()), self, "枠線の色")
+        if color.isValid() and self.controller.dialog is self:
+            self.set_color(color.name())
+            self.changed()
 
     def select_video(self, *_):
         if self.syncing:
@@ -82,21 +120,13 @@ class ChannelDialog(QDialog):
             self.syncing = False
         self.changed()
 
-    def exchange(self):
-        self.syncing = True
-        main = self.display.currentIndex()
-        self.display.setCurrentIndex(self.sub.currentIndex())
-        self.sub.setCurrentIndex(main)
-        self.syncing = False
-        self.changed()
-
     def mixer_panel(self):
         box = QGroupBox("音声ミキサー")
         layout = QVBoxLayout(box)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         grid = QGridLayout()
-        for col, title in enumerate(("有効", "ゲイン (dB)", "左右", "Mute", "Solo")):
+        for col, title in enumerate(("有効", "ゲイン (dB)", "パン", "Mute", "Solo")):
             grid.addWidget(QLabel(title), 0, col)
         for row, track in enumerate(self.sounds, 1):
             label = track.label
@@ -105,11 +135,13 @@ class ChannelDialog(QDialog):
             gain, pan = QSpinBox(), QSpinBox()
             gain.setRange(-60, 12)
             pan.setRange(-100, 100)
-            pan.setToolTip("左 −100 ／ 中央 0 ／ 右 +100")
+            description = ("モノラル音声を等電力で左右に振り分けます。" if track.channels == 1 else
+                           "左右の音声を指定方向へ振り分けます。端点では左右の音声が片側に合成されます。")
+            pan.setToolTip(f"左 −100 ／ 中央 0 ／ 右 +100\n{description}")
             widgets = (enabled, gain, pan, QCheckBox(), QCheckBox())
             self.strips.append(widgets)
             for col, w in enumerate(widgets):
-                w.setAccessibleName(f"CH {track.id} " + ("有効", "ゲイン", "左右", "Mute", "Solo")[col])
+                w.setAccessibleName(f"CH {track.id} " + ("有効", "ゲイン", "パン", "Mute", "Solo")[col])
                 grid.addWidget(w, row, col)
                 (w.toggled if isinstance(w, QCheckBox) else w.valueChanged).connect(self.changed)
             reset = QPushButton("中央・0 dB")
@@ -173,6 +205,14 @@ class ChannelDialog(QDialog):
                 self.sub.setCurrentIndex(self.sub.findData(plan.inset.track.id))
                 self.corner.setCurrentIndex(self.corner.findData(plan.inset.corner))
                 self.percent.setValue(plan.inset.percent)
+                if plan.inset.corner == "custom":
+                    self.custom_position = (plan.inset.x, plan.inset.y)
+                else:
+                    x, y, _, _ = inset_rect(plan.reference, plan.inset)
+                    self.custom_position = (x / plan.reference.width, y / plan.reference.height)
+                self.border.setChecked(plan.inset.border_enabled)
+                self.set_color(plan.inset.border_color)
+                self.border_width.setValue(plan.inset.border_width)
             elif self.sub.currentIndex() == self.display.currentIndex():
                 self.sub.setCurrentIndex(1 if not self.display.currentIndex() else 0)
             self.swap.setEnabled(bool(plan.inset))
@@ -190,7 +230,11 @@ class ChannelDialog(QDialog):
             mixer = ()
         inset = None
         if len(self.videos) > 1 and self.pip.isChecked():
-            inset = Inset(self.videos[self.sub.currentIndex()], self.corner.currentData(), self.percent.value())
+            corner = self.corner.currentData()
+            x, y = self.custom_position if corner == "custom" else (0., 0.)
+            inset = Inset(self.videos[self.sub.currentIndex()], corner, self.percent.value(),
+                          x=x, y=y, border_enabled=self.border.isChecked(),
+                          border_color=self.border_color.text(), border_width=self.border_width.value())
         plan = replace(self.plan, mixer=mixer, inset=inset,
                        reference=self.videos[self.reference.currentIndex()] if self.videos else None,
                        display=self.videos[self.display.currentIndex()] if self.videos else None,

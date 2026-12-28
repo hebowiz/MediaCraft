@@ -256,6 +256,9 @@ class MainWindow(QMainWindow):
         super().dropEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        pip = self.channels.pip
+        if pip and (watched is self.video_widget or pip.handle) and pip.event(watched, event):
+            return True
         if (event.type() == QEvent.Type.ShortcutOverride
                 and ((isinstance(watched, QLineEdit) and not watched.isReadOnly())
                      or (isinstance(watched, QWidget) and self.channels.dialog
@@ -273,6 +276,7 @@ class MainWindow(QMainWindow):
             QEvent.Type.Wheel,
         }
         if (self.isFullScreen() and event.type() in mouse_events
+                and (not pip or (not pip.handle and isinstance(watched, QWidget)))
                 and not self.chapters.session and not QApplication.activeModalWidget()):
             if isinstance(watched, QWidget) and watched.window() is self._sidebar_overlay:
                 if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
@@ -386,6 +390,8 @@ class MainWindow(QMainWindow):
         self.control_bar.set_fullscreen(False)
 
     def _show_fullscreen_overlay(self) -> None:
+        if self.channels.pip and self.channels.pip.handle:
+            return
         if not self.isFullScreen() or not self._fullscreen_overlay.isEnabled() or QApplication.activeModalWidget():
             return
         self._set_fullscreen_cursor_hidden(False)
@@ -398,11 +404,15 @@ class MainWindow(QMainWindow):
             self._overlay_hide_timer.stop()
 
     def _hide_fullscreen_overlay(self) -> None:
+        if self.channels.pip and self.channels.pip.handle:
+            return
         if QApplication.activeModalWidget() or QApplication.activePopupWidget():
             self._overlay_hide_timer.start()
             return
         if self.isFullScreen() and self._playback_active:
             self._fullscreen_overlay.hide()
+            if self.channels.pip and self.channels.pip.hover:
+                return
             self._set_fullscreen_cursor_hidden(not self._sidebar_overlay.isVisible()
                                                and not (self.channels.dialog and self.channels.dialog.isVisible()))
 
@@ -907,6 +917,9 @@ class MainWindow(QMainWindow):
             self._frame_controller.request_step(frame_count)
 
     def _handle_escape(self) -> None:
+        if self.channels.pip and self.channels.pip.handle:
+            self.channels.pip.cancel()
+            return
         if self._frame_controller.inspection_mode:
             self._frame_controller.set_inspection_mode(False)
         else:
@@ -1106,6 +1119,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("CHを切り替え中…" if busy else "")
 
     def set_chapter_busy(self, busy: bool):
+        if busy and self.channels.pip:
+            self.channels.pip.cancel()
         if self.channels.dialog:
             self.channels.dialog.setEnabled(not busy)
         self.centralWidget().setEnabled(not busy)

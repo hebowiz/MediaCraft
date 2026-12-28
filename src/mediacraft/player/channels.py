@@ -1,5 +1,6 @@
 """Session-only track identities and conversions between mpv and reference time."""
 from dataclasses import dataclass, replace
+import re
 from threading import Event
 
 from mediacraft.media.av_loader import load_av
@@ -63,21 +64,37 @@ class Strip:
     mute: bool = False
     solo: bool = False
 
-    def levels(self, mono, soloing):
+    def _gain(self, soloing: bool) -> float:
         if self.mute or not self.enabled or (soloing and not self.solo):
-            return 0., 0.
-        volume = 10 ** (self.gain / 20)
-        balance = self.pan / 100
-        if mono:
-            return volume * ((1 - balance) / 2) ** .5, volume * ((1 + balance) / 2) ** .5
-        return volume * min(1, 1 - balance), volume * min(1, 1 + balance)
+            return 0.
+        return 10 ** (self.gain / 20)
+
+    def mono_levels(self, soloing: bool) -> tuple[float, float]:
+        gain = self._gain(soloing)
+        p = self.pan / 100
+        return gain * ((1 - p) / 2) ** .5, gain * ((1 + p) / 2) ** .5
+
+    def stereo_matrix(self, soloing: bool) -> tuple[float, float, float, float]:
+        """Return Lin and Rin coefficients for Lout, then for Rout."""
+        gain = self._gain(soloing)
+        p = self.pan / 100
+        to_left, to_right = max(0., -p), max(0., p)
+        return (gain * (1 - to_right), gain * to_left,
+                gain * to_right, gain * (1 - to_left))
 
 
 @dataclass(frozen=True)
 class Inset:
     track: MediaTrack
     corner: str = "br"
-    percent: int = 30
+    percent: float = 30
+    # Preferred top-left fractions for "custom". Clamp only when rendering
+    # so swapping back from a taller inset restores the requested position.
+    x: float = 0.
+    y: float = 0.
+    border_enabled: bool = True
+    border_color: str = "#FFFFFF"
+    border_width: int = 2
 
 
 @dataclass(frozen=True)
@@ -196,11 +213,31 @@ def probe(path, tracks, origin, cancel: Event):
                    audio=next((a for a in audio if a.selected), audio[0] if audio else None))
 
 
-def fit(ref, track, percent):
+def canvas_aspect(ref, track):
     # Convert display aspect to pixels on the reference canvas.
-    ratio = track.width * track.par / (track.height * ref.par)
+    return track.width * track.par / (track.height * ref.par)
+
+
+def fit(ref, track, percent):
+    ratio = canvas_aspect(ref, track)
     width = min(ref.width * percent / 100, ref.height * ratio)
     return max(2, int(width / 2) * 2), max(2, int(width / ratio / 2) * 2)
+
+
+def inset_rect(ref: MediaTrack, inset: Inset) -> tuple[int, int, int, int]:
+    """Resolve the stored layout to the even sample grid used by overlay."""
+    if (not 15 <= inset.percent <= 55 or inset.corner not in ("tl", "tr", "bl", "br", "custom")
+            or not 0 <= inset.x <= 1 or not 0 <= inset.y <= 1):
+        raise ValueError("小画面のサイズ・位置を確認してください。")
+    w, h = fit(ref, inset.track, inset.percent)
+    right, bottom = (ref.width - w) & ~1, (ref.height - h) & ~1
+    if inset.corner == "custom":
+        x = min(right, 2 * round(inset.x * ref.width / 2))
+        y = min(bottom, 2 * round(inset.y * ref.height / 2))
+    else:
+        x = right if inset.corner[1] == "r" else 0
+        y = bottom if inset.corner[0] == "b" else 0
+    return x, y, w, h
 
 
 def video_graph(plan):
@@ -209,9 +246,8 @@ def video_graph(plan):
         return ""
     if any(t.rotation for t in (ref, view, inset.track if inset else None) if t):
         raise ValueError("回転情報がある映像は合成できません。基準映像と表示映像を合わせてください。")
-    if inset and (inset.track == view or not 15 <= inset.percent <= 55
-                  or inset.corner not in ("tl", "tr", "bl", "br")):
-        raise ValueError("小画面の映像・サイズ・位置を確認してください。")
+    if inset and inset.track == view:
+        raise ValueError("小画面には表示映像と異なる映像を指定してください。")
     filters = []
     stage = f"[vid{ref.id}]"
     mini = f"[vid{inset.track.id}]" if inset else None
@@ -228,10 +264,19 @@ def video_graph(plan):
         filters.append(f"[clock][view]overlay=x=(W-w)/2:y=(H-h)/2:{overlay}{output}")
         stage = output
     if inset:
-        w, h = fit(ref, inset.track, inset.percent)
-        x = "W-w" if inset.corner[1] == "r" else "0"
-        y = "H-h" if inset.corner[0] == "b" else "0"
-        filters.append(f"{mini}scale={w}:{h}[mini]")
+        x, y, w, h = inset_rect(ref, inset)
+        if inset.corner != "custom":
+            x, y = "W-w" if x else "0", "H-h" if y else "0"
+        border = ""
+        if inset.border_enabled:
+            if (not re.fullmatch(r"#[0-9A-Fa-f]{6}", inset.border_color)
+                    or type(inset.border_width) is not int or not 1 <= inset.border_width <= 4):
+                raise ValueError("枠線の色・太さを確認してください。")
+            # Subsampled chroma would bleed across a one-pixel coloured edge.
+            border = (f",format=rgb24,drawbox=x=0:y=0:w=iw:h=ih:"
+                      f"color=0x{inset.border_color[1:]}:t={inset.border_width}")
+            overlay += ":format=rgb"
+        filters.append(f"{mini}scale={w}:{h}{border}[mini]")
         filters.append(f"{stage}[mini]overlay=x={x}:y={y}:{overlay}[vo]")
     return ";".join(filters)
 
@@ -246,13 +291,18 @@ def audio_graph(plan):
     pad = ":first_pts=0" if len({t.start for t in sounds}) > 1 else ""
     for t, strip in zip(sounds, plan.mixer, strict=True):
         mono = t.channels == 1
-        left, right = strip.levels(mono, soloing)
+        if mono:
+            left, right = strip.mono_levels(soloing)
+            pan = f"c0={left:.8f}*c0|c1={right:.8f}*c0"
+        else:
+            a, b, c, d = strip.stereo_matrix(soloing)
+            pan = f"c0={a:.8f}*c0+{b:.8f}*c1|c1={c:.8f}*c0+{d:.8f}*c1"
         label = f"[mix{t.id}]"
         outputs.append(label)
         filters.append(
             f"[aid{t.id}]aresample=48000:async=1{pad},"
             f"aformat=sample_fmts=fltp:channel_layouts={'mono' if mono else 'stereo'},"
-            f"pan=stereo|c0={left:.8f}*c0|c1={right:.8f}*c{0 if mono else 1}{label}")
+            f"pan=stereo|{pan}{label}")
     filters.append("".join(outputs) + f"amix=inputs={len(outputs)}:duration=longest:normalize=0,"
                    "alimiter=limit=0.95:level=0:latency=1[ao]")
     return ";".join(filters)

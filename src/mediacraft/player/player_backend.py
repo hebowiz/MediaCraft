@@ -28,6 +28,10 @@ class PlayerBackend(ABC):
     def apply_channels(self, plan):
         raise BackendError("この再生方式ではマルチCHを利用できません。")
 
+    def video_margins(self) -> tuple[float, float, float, float] | None:
+        """Fractions of the output window occupied by left/top/right/bottom bars."""
+        return None
+
     def tracks(self) -> dict:
         return {}
 

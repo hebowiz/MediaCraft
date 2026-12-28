@@ -103,6 +103,15 @@ class MpvBackend(PlayerBackend):
             return None
         return rows, round(p.demuxer_start_time * 1_000_000_000)
 
+    def video_margins(self):
+        try:
+            d = self._player.osd_dimensions
+            if d and d["w"] > 0 and d["h"] > 0:
+                return d["ml"] / d["w"], d["mt"] / d["h"], d["mr"] / d["w"], d["mb"] / d["h"]
+        except (AttributeError, KeyError, TypeError, RuntimeError):
+            pass
+        return None
+
     def apply_channels(self, plan):
         from mediacraft.player.channels import graph, identify
 

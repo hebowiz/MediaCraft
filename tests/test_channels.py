@@ -40,13 +40,48 @@ def test_reference_range_and_display():
     assert "drawbox" in graph(b)
 
 
-def test_mute_solo_and_levels():
-    assert Strip(True).levels(True, False) == pytest.approx((.7071, .7071), abs=.0001)
-    assert Strip(True, pan=-100).levels(True, False) == (1., 0.)
-    assert Strip(True, pan=50).levels(False, False) == (0.5, 1.)
-    assert Strip(True, solo=True, mute=True).levels(False, True) == (0., 0.)
-    assert Strip(True).levels(False, True) == (0., 0.)
-    assert Strip(True, gain=6).levels(False, False)[1] == pytest.approx(1.99526, abs=.0001)
+@pytest.mark.parametrize("pan,expected", [
+    (-100, (1, 1, 0, 0)),
+    (-75, (1, .75, 0, .25)),
+    (-50, (1, .5, 0, .5)),
+    (-25, (1, .25, 0, .75)),
+    (0, (1, 0, 0, 1)),
+    (25, (.75, 0, .25, 1)),
+    (50, (.5, 0, .5, 1)),
+    (75, (.25, 0, .75, 1)),
+    (100, (0, 0, 1, 1)),
+])
+def test_linear_pan(pan, expected):
+    strip = Strip(True, pan=pan)
+    assert strip.stereo_matrix(False) == expected
+    for db in (-60, -6, 6, 12):
+        active = replace(strip, gain=db, solo=True)
+        assert active.stereo_matrix(True) == pytest.approx([x * 10 ** (db / 20) for x in expected])
+    left, right = strip.mono_levels(False)
+    assert left ** 2 + right ** 2 == pytest.approx(1)
+    assert right ** 2 == pytest.approx((100 + pan) / 200)
+
+
+@pytest.mark.parametrize("strip,soloing", [
+    (Strip(False, pan=-100), False),
+    (Strip(False, solo=True, pan=100), True),
+    (Strip(True, mute=True, pan=75), False),
+    (Strip(True, mute=True, solo=True, pan=-50), True),
+    (Strip(True, pan=50), True),
+])
+def test_silent_strip(strip, soloing):
+    assert strip.stereo_matrix(soloing) == (0, 0, 0, 0)
+    assert strip.mono_levels(soloing) == (0, 0)
+
+
+def test_pan_after_stereo_downmix_before_limiter():
+    plan = replace(sample(), mixer=(Strip(True, pan=-100), Strip(True, pan=-50)))
+    filters = graph(plan)
+    assert "channel_layouts=mono,pan=stereo|c0=1.00000000*c0|c1=0.00000000*c0" in filters
+    assert ("channel_layouts=stereo,pan=stereo|c0=1.00000000*c0+0.50000000*c1|"
+            "c1=0.00000000*c0+0.50000000*c1") in filters
+    assert "<" not in filters
+    assert filters.rindex("pan=") < filters.index("amix=") < filters.index("alimiter=")
 
 
 @pytest.mark.parametrize("corner,location", [

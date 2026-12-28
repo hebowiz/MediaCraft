@@ -1,3 +1,4 @@
+from dataclasses import replace
 from threading import Event
 from time import monotonic
 
@@ -16,6 +17,7 @@ class ChannelController(QObject):
         self.action = QAction("マルチCH…", window)
         self.action.triggered.connect(self.open)
         self.dialog = None
+        self.pip = None
         self.generation = 0
         self.cancel = Event()
         self.pool = QThreadPool(self)
@@ -28,6 +30,7 @@ class ChannelController(QObject):
         self.reset()
 
     def reset(self, path=""):
+        self._set_interactive(False)
         self.generation += 1
         self.timer.stop()
         self.cancel.set()
@@ -36,7 +39,7 @@ class ChannelController(QObject):
         self.action.setEnabled(False)
         self.check = self.pending = bool(path)
         self.failed = self.busy = self.close_requested = False
-        self.plan = self.request = None
+        self.plan = self.request = self.applying = None
         if self.dialog:
             self.dialog.close()
             self.dialog.deleteLater()
@@ -88,7 +91,29 @@ class ChannelController(QObject):
         self.requested_at = monotonic()
         self.apply()
 
-    def change(self, plan):
+    def _set_interactive(self, enabled):
+        if enabled and self.pip is None:
+            from mediacraft.ui.pip import PipInteraction
+            self.pip = PipInteraction(self)
+        elif not enabled and self.pip:
+            self.pip.cancel()
+            self.pip.frame.deleteLater()
+            self.pip = None
+
+    def exchange(self):
+        # Include edits still waiting for the debounce timer or the worker.
+        plan = self.request or self.applying or self.plan
+        if not plan or not plan.inset or not plan.display:
+            return
+        inset = replace(plan.inset, track=plan.display)
+        self.change(replace(plan, display=plan.inset.track, inset=inset), sync_dialog=True)
+
+    def change(self, plan, *, sync_dialog=False):
+        if self.pip:
+            self.pip.cancel()
+        if sync_dialog and self.dialog:
+            self.dialog.sync(plan)
+            self.dialog.status.setText("変更を反映中…")
         self.request = plan
         self.requested_at = monotonic()
         self.timer.start()
@@ -120,12 +145,14 @@ class ChannelController(QObject):
             self.finished(ValueError("基準CHを変える前にチャプターを保存または破棄してください。"))
             return
         self.busy = True
+        self.applying = plan
         self.player.suspend_refresh()
         self.window.set_channel_busy(True)
         self.worker(lambda: self.backend.apply_channels(plan),
                     lambda error: self.finished(error or plan))
 
     def finished(self, result):
+        self.applying = None
         old = self.plan
         self.pending = False
         if self.busy:
@@ -148,6 +175,7 @@ class ChannelController(QObject):
             self.request = None
             return
         self.plan = result
+        self._set_interactive(result.inset is not None)
         self.action.setEnabled(True)
         if result.reference and (not old or old.reference != result.reference):
             if old or result.offset:
