@@ -1,5 +1,5 @@
 """Session-only track identities and conversions between mpv and reference time."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import re
 from threading import Event
 
@@ -30,6 +30,7 @@ class MediaTrack:
     start: int = 0
     end: int = 0
     number: int = 0
+    presentation: tuple[float, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def label(self):
@@ -173,6 +174,7 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
     audio_streams = {}
     starts, ends = {}, {}
     keyframes = {}
+    presentation = {}
     preroll = 2.
     seen = set()
     with load_av().open(str(path)) as container:
@@ -230,6 +232,8 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                 if pkt.pts is not None:
                     pending.discard(i)
                     pts = round(pkt.pts * pkt.time_base * NS)
+                    if matroska and video_packets <= 512:
+                        presentation.setdefault(i, set()).add(pts / NS)
                     starts[i] = min(starts.get(i, pts), pts)
                     if pkt.is_keyframe:
                         preroll = max(preroll, (pts - keyframes.get(i, pts)) / NS)
@@ -239,7 +243,8 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                         ends[i] = max(ends.get(i, end), end)
             if pending:
                 raise ValueError("開始時刻を確認できないトラックがあります。")
-        tracks = tuple(replace(t, start=starts.get(t.index, 0), end=ends.get(t.index, 0))
+        tracks = tuple(replace(t, start=starts.get(t.index, 0), end=ends.get(t.index, 0),
+                               presentation=tuple(sorted(presentation.get(t.index, ()))))
                        if t.selectable else t for t in tracks)
     plan = Plan(tracks, origin, None, None, None)
     video = plan.choices("video")

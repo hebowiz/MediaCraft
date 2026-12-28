@@ -1,3 +1,5 @@
+from time import monotonic
+
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from mediacraft.player.playback_state import PlaybackState
@@ -16,12 +18,14 @@ class FrameController(QObject):
         self._probe_fps = 0.0
         self._frame_number = -1
         self._pending_steps = 0
+        self._deadline = 0.
 
         self._throttle_timer = QTimer(self)
         self._throttle_timer.setSingleShot(True)
         self._throttle_timer.setInterval(45)
         self._throttle_timer.timeout.connect(self._flush_pending_steps)
 
+        player.seek_started.connect(self._cancel_steps)
         player.frame_metrics_changed.connect(self._update_frame_metrics)
         player.file_changed.connect(self._reset_media)
         player.playback_changed.connect(self._playback_changed)
@@ -46,20 +50,21 @@ class FrameController(QObject):
             return
         self._inspection_mode = enabled
         if not enabled:
-            self._pending_steps = 0
-            self._throttle_timer.stop()
+            self._cancel_steps()
         self.inspection_mode_changed.emit(enabled)
         self._emit_frame_display()
 
     def request_step(self, count: int) -> None:
-        if count == 0:
+        if count == 0 or self._player.current_file is None:
             return
-        if not self._throttle_timer.isActive() and self._pending_steps == 0:
-            self._player.frame_step(count)
-            self._throttle_timer.start()
-            return
-
         self._pending_steps = max(-500, min(500, self._pending_steps + count))
+        if not self._throttle_timer.isActive():
+            self._deadline = monotonic() + 5
+            self._flush_pending_steps()
+
+    def _cancel_steps(self):
+        self._pending_steps = 0
+        self._throttle_timer.stop()
 
     def set_frame_rate_analysis(self, fps: float, variable: bool | None) -> None:
         self._probe_fps = max(0.0, fps)
@@ -69,10 +74,17 @@ class FrameController(QObject):
     def _flush_pending_steps(self) -> None:
         if self._pending_steps == 0:
             return
+        if self._player.backend.settled_position() is None:
+            if monotonic() >= self._deadline:
+                self._cancel_steps()
+            else:
+                self._throttle_timer.start()
+            return
         steps = self._pending_steps
         self._pending_steps = 0
-        self._player.frame_step(steps)
-        self._throttle_timer.start()
+        if self._player.frame_step(steps):
+            self._deadline = monotonic() + 5
+            self._throttle_timer.start()
 
     def _update_frame_metrics(self, frame_number: int, frame_rate: float) -> None:
         self._frame_number = frame_number
@@ -81,6 +93,7 @@ class FrameController(QObject):
         self._emit_frame_display()
 
     def _reset_media(self, _path: str) -> None:
+        self._cancel_steps()
         self._frame_number = 0
         self._probe_fps = 0.0
         self._variable_frame_rate = None
@@ -106,11 +119,10 @@ class FrameController(QObject):
             self._emit_frame_display()
 
     def _leave_local_mode(self) -> None:
+        self._cancel_steps()
         if not self._inspection_mode:
             return
         self._inspection_mode = False
-        self._pending_steps = 0
-        self._throttle_timer.stop()
         self.inspection_mode_changed.emit(False)
 
     def _emit_frame_display(self) -> None:

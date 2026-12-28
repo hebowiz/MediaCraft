@@ -51,3 +51,22 @@ def test_stop_exits_inspection_mode(qtbot, tmp_path) -> None:
     player.stop()
 
     assert frame.inspection_mode is False
+
+
+def test_steps_wait_for_seek_and_are_discarded_on_new_navigation(qtbot, tmp_path):
+    backend, player, frame = loaded_controllers(tmp_path)
+    frame.set_inspection_mode(True)
+    backend.settled_position = lambda: None
+    frame.request_step(1)
+    frame.request_step(1)
+    assert not backend.frame_steps and frame.stepping
+    backend.settled_position = lambda: 1.6
+    qtbot.waitUntil(lambda: backend.frame_steps == [2])
+    frame.request_step(-1)
+    player.seek_absolute(2)
+    assert not frame.stepping
+    frame.request_step(1)
+    assert backend.frame_steps == [2, 1]
+    frame.request_step(1)
+    player.load_file(player.current_file, autoplay=False)
+    assert not frame.stepping and backend.frame_steps == [2, 1]

@@ -17,6 +17,7 @@ class PlayerController(QObject):
     speed_changed = Signal(float)
     frame_metrics_changed = Signal(int, float)
     manual_navigation_started = Signal()
+    seek_started = Signal()
     file_changed = Signal(str)
     media_ended = Signal(str)
     error_occurred = Signal(str)
@@ -212,6 +213,7 @@ class PlayerController(QObject):
         if self._current_file is None:
             return False
         try:
+            self.seek_started.emit()
             self._backend.seek_absolute(seconds)
             self._end_reported = False
         except BackendError as exc:
@@ -227,6 +229,7 @@ class PlayerController(QObject):
         if self._current_file is None:
             return
         try:
+            self.seek_started.emit()
             self._backend.seek_relative(seconds)
             self._end_reported = False
         except BackendError as exc:

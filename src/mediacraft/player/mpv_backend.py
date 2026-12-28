@@ -13,6 +13,7 @@ from mediacraft.player.player_backend import (
     BackendUnavailableError,
     PlayerBackend,
 )
+from mediacraft.player.seek_guard import SeekGuard
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ class MpvBackend(PlayerBackend):
         self._loaded_id: int | None = None
         self._plan = None
         self._restarts = 0
+        self._guard = SeekGuard()
+        self._selected = {}
 
     def initialize(self, window_id: int) -> None:
         if self._player is not None:
@@ -58,6 +61,8 @@ class MpvBackend(PlayerBackend):
 
     def load(self, path: Path, *, autoplay: bool = True) -> None:
         player = self._require_player()
+        self._guard.reset()
+        self._selected.clear()
         try:
             if self._plan is not None:
                 player.command("stop")
@@ -69,7 +74,12 @@ class MpvBackend(PlayerBackend):
                 self._plan = None
             if not autoplay:
                 player.pause = True
-            result = player.command("loadfile", str(path), "replace")
+            # Start retaining keyframes before the first packet. Enabling this
+            # only at track selection can be too late for a refresh seek.
+            options = ()
+            if path.suffix.lower() == ".mkv":
+                options = (-1, "demuxer-seekable-cache=yes,demuxer-max-back-bytes=8388608")
+            result = player.command("loadfile", str(path), "replace", *options)
             self._requested_id = result.get("playlist_entry_id") if isinstance(result, dict) else None
             if self._requested_id is None:
                 # Older loadfile implementations expose the ID only via playlist.
@@ -89,7 +99,14 @@ class MpvBackend(PlayerBackend):
             self._starting_id = event.data.playlist_entry_id
         elif event.event_id.value == ids.FILE_LOADED:
             self._loaded_id = self._starting_id
+        elif event.event_id.value == ids.CLIENT_MESSAGE:
+            args = event.data.args
+            if len(args) == 2 and args[0] == SeekGuard.MARKER.encode():
+                self._guard.marker(args[1])
+        elif event.event_id.value == ids.SEEK:
+            self._guard.seeking()
         elif event.event_id.value == ids.PLAYBACK_RESTART:
+            self._guard.restarted()
             self._restarts += 1
             logger.debug("mpv playback-restart #%s", self._restarts)
         elif event.event_id.value == ids.END_FILE:
@@ -172,6 +189,8 @@ class MpvBackend(PlayerBackend):
                     setattr(p, name, value)
             dest = target.absolute(pos - target.offset) if target else pos
             logger.debug("CH exact seek target=%s previous=%s restart=%s", dest, pos, self._restarts)
+            self._guard.reset()
+            self._selected.clear()
             p.command("seek", dest, "absolute", "exact")
             expected = {(t.kind, t.id) for t in (target.reference, target.display, target.audio)
                         if t} if target else set()
@@ -234,6 +253,7 @@ class MpvBackend(PlayerBackend):
         for name, value in tracks.items():
             if value is not None and getattr(self._player, name) != value:
                 setattr(self._player, name, value)
+                self._selected[name] = value
 
     def zero_origin(self) -> bool:
         try:
@@ -244,8 +264,20 @@ class MpvBackend(PlayerBackend):
     def settled_position(self) -> float | None:
         try:
             if self.ready() and self._player.seeking is False:
-                value = self._player.time_pos
-                if value is not None and self._player.seeking is False:
+                p = self._player
+                if self._selected:
+                    if any(getattr(p, k) != v for k, v in self._selected.items()):
+                        return None
+                    kinds = {"aid": "audio", "vid": "video", "sid": "sub"}
+                    active = {(t["type"], t["id"]) for t in p.track_list if t["selected"]}
+                    if any((kinds[k], v) not in active for k, v in self._selected.items()
+                           if type(v) is int and v > 0):
+                        return None
+                    self._selected.clear()
+                value = p.time_pos
+                if (value is not None and self._guard.accepts(value, p.pause, self._plan)
+                        and p.seeking is False):
+                    self._guard.reset()
                     if logger.isEnabledFor(logging.DEBUG):
                         logger.debug("settled PTS=%s seeking=false restart=%s", value, self._restarts)
                     return self._relative(float(value))
@@ -275,12 +307,15 @@ class MpvBackend(PlayerBackend):
             return None
 
     def play(self) -> None:
+        self._guard.reset()
         self._perform("再生を開始できませんでした", lambda player: setattr(player, "pause", False))
 
     def pause(self) -> None:
         self._perform("一時停止できませんでした", lambda player: setattr(player, "pause", True))
 
     def stop(self) -> None:
+        self._guard.reset()
+
         def stop_player(player: Any) -> None:
             player.pause = True
             player.command("seek", self._absolute(0), "absolute", "exact")
@@ -288,6 +323,7 @@ class MpvBackend(PlayerBackend):
         self._perform("停止できませんでした", stop_player)
 
     def clear_media(self) -> None:
+        self._guard.reset()
         self._requested_id = None
         self._untracked_load = False
         self._perform(
@@ -297,18 +333,18 @@ class MpvBackend(PlayerBackend):
 
     def seek_absolute(self, seconds: float) -> None:
         logger.debug("exact seek target=%s restart=%s", self._absolute(seconds), self._restarts)
-        self._perform(
-            "シークできませんでした",
-            lambda player: player.command("seek", self._absolute(seconds), "absolute", "exact"),
-        )
+        self._seek(self._absolute(seconds), "absolute")
 
     def seek_relative(self, seconds: float) -> None:
         if self._plan and self._plan.reference:
             return self.seek_absolute(self.position() + seconds)
-        self._perform(
-            "シークできませんでした",
-            lambda player: player.command("seek", seconds, "relative", "exact"),
-        )
+        self._seek(seconds, "relative")
+
+    def _seek(self, seconds, mode):
+        def issue(p):
+            self._guard.begin(p, seconds if mode == "absolute" and p.pause else None)
+            p.command("seek", seconds, mode, "exact")
+        self._perform("シークできませんでした", issue)
 
     def set_speed(self, speed: float) -> None:
         self._perform("再生速度を変更できませんでした", lambda player: setattr(player, "speed", speed))
@@ -342,10 +378,13 @@ class MpvBackend(PlayerBackend):
             return
         logger.debug("frame-step count=%s restart=%s", count, self._restarts)
         mode = "mute" if count > 0 else "seek"
-        self._perform(
-            "フレームを移動できませんでした",
-            lambda player: player.command("frame-step", count, mode),
-        )
+
+        def issue(p):
+            before = p.time_pos
+            if before is not None:
+                self._guard.step(before, count)
+            p.command("frame-step", count, mode)
+        self._perform("フレームを移動できませんでした", issue)
 
     def position(self) -> float:
         return self._relative(self._number_property("time_pos"))
