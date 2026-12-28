@@ -11,6 +11,9 @@ class BackendUnavailableError(BackendError):
 
 
 class PlayerBackend(ABC):
+    # Count native seeks, including A-B wraps that do not call the controller.
+    seek_count = 0
+
     def chapters(self) -> list[dict] | None:
         """None while loading, empty for backends without chapters."""
         return []

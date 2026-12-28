@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.preview = preview
         self.composer = None
+        self.outputs = None
         self.setWindowTitle("MediaCraft")
         self.setAcceptDrops(True)
         self.resize(1100, 700)
@@ -193,6 +194,12 @@ class MainWindow(QMainWindow):
                 self.channels.close_requested = True
             if self.chapters.session:
                 self.statusBar().showMessage("保存中です。完了までお待ちください。")
+            return
+        if self.outputs and self.outputs.workers:
+            event.ignore()
+            if not self.outputs.closing:
+                self.outputs.drained.connect(self.close, Qt.ConnectionType.QueuedConnection)
+                self.outputs.shutdown()
             return
         self.channels.reset()
         self.chapters.generation += 1
@@ -653,6 +660,7 @@ class MainWindow(QMainWindow):
         self._video_menu.addAction(self.channels.action)
         if not self.preview:
             for menu in (playback_menu, self._video_menu):
+                menu.addAction(self.channels.output_action)
                 menu.addActions(self.channels.commands)
                 menu.aboutToShow.connect(self.channels.update_commands)
         self._panel_menu_action.triggered.connect(self.playlist_action.trigger)
@@ -1165,16 +1173,24 @@ class MainWindow(QMainWindow):
             self._show_fullscreen_overlay()
 
     def release_chapter_readers(self):
+        if self.outputs:
+            self.outputs.release()
         self._thumbnail_provider.set_media(None)
         self._audio_metadata_probe.cancel()
 
     def chapter_readers_idle(self):
+        if self.outputs and not self.outputs.released():
+            return False
         return not self.channels.pool.activeThreadCount() and all(reader.idle() for reader in (
             self._thumbnail_provider, self._media_probe,
             self._audio_metadata_probe, self._playlist_metadata_probe,
         ))
 
     def resume_chapter_readers(self, path):
+        if self.outputs:
+            if self.chapters.unknown:
+                self.outputs.close_all()
+            self.outputs.resume()
         if self.channels.plan and self.channels.plan.reference:
             self.use_reference(self.channels.plan.reference)
         else:

@@ -25,3 +25,19 @@ def sample(folder: Path, *, multi=False, duration=12):
     subprocess.run([*args, "-c:v", "libx264", "-preset", "ultrafast", "-g", "30",
                     "-c:a", "flac", "-disposition:v:0", "default", path], check=True)
     return path
+
+
+def high_resolution(folder, size, seconds):
+    assert size in ("1920x1080", "3840x2160")
+    # Reuse a six-second GOP-aligned motion pattern to keep generation bounded.
+    seed = folder / "motion.mkv"
+    target = folder / "three-video.mkv"
+    ffmpeg = ["ffmpeg", "-nostdin", "-v", "error"]
+    subprocess.run([*ffmpeg, "-f", "lavfi", "-i", f"testsrc2=s={size}:r=25:d=6",
+                    "-c:v", "libx264", "-threads", "4", "-preset", "veryfast",
+                    "-b:v", "10M", "-g", "25", "-bf", "0", seed], check=True)
+    subprocess.run([*ffmpeg, "-stream_loop", "-1", "-i", seed, "-f", "lavfi",
+                    "-i", "anullsrc=r=48000:cl=mono", "-t", str(seconds + 48),
+                    *(["-map", "0:v"] * 3), *(["-map", "1:a"] * 3),
+                    "-c:v", "copy", "-c:a", "flac", "-disposition:v:0", "default", target], check=True)
+    return target

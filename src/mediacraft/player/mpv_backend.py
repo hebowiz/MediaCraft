@@ -29,6 +29,7 @@ class MpvBackend(PlayerBackend):
         self._loaded_id: int | None = None
         self._plan = None
         self._restarts = 0
+        self.seek_count = 0
         self._guard = SeekGuard()
         self._selected = {}
 
@@ -105,6 +106,7 @@ class MpvBackend(PlayerBackend):
                 self._guard.marker(args[1])
         elif event.event_id.value == ids.SEEK:
             self._guard.seeking()
+            self.seek_count += 1
         elif event.event_id.value == ids.PLAYBACK_RESTART:
             self._guard.restarted()
             self._restarts += 1

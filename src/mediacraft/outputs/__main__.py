@@ -31,7 +31,7 @@ def read_requests(queue, closed):
             os._exit(2)
 
 
-def serve(kind, requests, done, visible, window_id):
+def serve(kind, requests, done, visible, window_id, configure=None):
     last = generation = 0
     engine = None
     cancel = Event()
@@ -48,6 +48,10 @@ def serve(kind, requests, done, visible, window_id):
                 continue
             if msg is None:
                 break
+            if isinstance(msg, tuple):  # Local Qt notification, never decoded from JSON.
+                event, payload = msg
+                print(json.dumps(dict(event=event, **payload)), flush=True)
+                continue
             request, gen, op = msg["requestId"], msg["mediaGeneration"], msg["op"]
             if request <= last or gen < generation:
                 continue
@@ -61,6 +65,14 @@ def serve(kind, requests, done, visible, window_id):
                 state = dict(engine.state(), pid=os.getpid(), devices=devices(engine.p) if kind == "audio" else {})
             elif engine:
                 state = engine.execute(op, msg)
+                if configure and op in ("load", "select_track"):
+                    t = engine.track
+                    aspect = t.width * t.par / t.height
+                    title = f"MediaCraft — Video CH {t.id}"
+                    if t.title:
+                        title += " — " + t.title
+                    configure(dict(title=title, uid=engine.uid, slot=msg.get("slot", 0),
+                                   screen=msg.get("screen"), aspect=1/aspect if t.rotation % 180 else aspect))
             else:
                 raise ValueError("Not initialized")
             print(json.dumps(dict(state, requestId=last, mediaGeneration=generation,
@@ -87,25 +99,17 @@ def main():
     if kind != "video":
         serve(kind, requests, done, lambda _: None, 0)
         return
-    from PySide6.QtCore import Qt, QTimer, Signal
-    from PySide6.QtWidgets import QApplication, QWidget
-
-    class Display(QWidget):
-        visibility = Signal(bool)
-
-        def closeEvent(self, event):
-            requests.put(None)
-            event.accept()
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from .window import VideoWindow
 
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
-    view = Display()
-    view.setWindowTitle(f"MediaCraft • Video {os.getpid()}")
-    view.resize(480, 270)
-    view.setStyleSheet("background:black")
-    view.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-    view.visibility.connect(view.setVisible)
-    thread = Thread(target=serve, args=(kind, requests, done, view.visibility.emit, int(view.winId())))
+    view = VideoWindow()
+    view.user_close.connect(lambda: requests.put(("userClose", {})))
+    view.changed.connect(lambda state: requests.put(("window", state)))
+    thread = Thread(target=serve, args=(kind, requests, done, view.visibility.emit,
+                                        int(view.surface.winId()), view.configure.emit))
     thread.start()
     timer = QTimer(interval=30)
     timer.timeout.connect(lambda: app.quit() if done.is_set() else None)

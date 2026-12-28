@@ -1,4 +1,4 @@
-"""Phase 7 only. Attach explicitly to a player with a verified MKV package."""
+"""Coordinate independent outputs on the settled main-video timeline."""
 from dataclasses import dataclass
 from time import monotonic
 
@@ -20,6 +20,8 @@ class Route:
 
 class PlaybackCoordinator(QObject):
     drained = Signal()
+    changed = Signal()
+    failed = Signal(str, str)
 
     def __init__(self, window):
         super().__init__(window)
@@ -32,36 +34,63 @@ class PlaybackCoordinator(QObject):
         self.timer.timeout.connect(self.tick)
         player.file_changed.connect(self.file_changed)
         player.seek_started.connect(self.invalidate)
-        player.playback_changed.connect(self.invalidate)
+        player.playback_changed.connect(self.playback)
         player.state_changed.connect(self.state_changed)
-        self.timer.start()
+        self.seek_count = 0
 
     def add(self, key, route):
         if key in self.workers or self.closing or self.suspended:
             raise ValueError("Cannot add output")
         w = PlaybackWorker(self, key, route.kind)
         self.workers[key] = w
+        used = {x.slot for x in self.workers.values() if x is not w and x.kind == route.kind}
+        w.slot = next(i for i in range(len(used)+1) if i not in used)
         w.route = route
+        w.file = self.player.current_file
+        w.closing_changed.connect(self.changed)
+        if not self.timer.isActive():
+            self.timer.start()
         w.source = w.last = None
         w.poll_at = 0
         w.ended.connect(lambda: self.remove(w))
+        self.changed.emit()
         return w
 
     def remove(self, w):
         self.workers.pop(w.worker_id, None)
+        if w.failure and w.file == self.player.current_file and w.kind == "video":
+            self.failed.emit(w.route.uid, w.failure)
+        self.changed.emit()
         w.deleteLater()
         if not self.workers:
+            self.timer.stop()
             self.drained.emit()
 
     def file_changed(self, *_):
         self.previous = None
-        for w in self.workers.values():
-            w.release()
-            w.source = w.last = None
+        self.suspended = False
+        self.close_all()
+
+    def close_all(self):
+        for w in list(self.workers.values()):
+            w.shutdown()
 
     def invalidate(self, *_):
         for w in self.workers.values():
             w.last = None
+
+    def playback(self, playing):
+        # A paused output has already decoded the requested frame. Starting it
+        # directly avoids repeating a potentially expensive 4K seek.
+        for w in self.workers.values():
+            if (playing and w.kind == "video" and w.last and w.last[:2] == (True, False)
+                    and w.snapshot.get("playbackState") == "paused" and not w.queue
+                    and (not w.pending or w.pending[0] == "get_state")
+                    and self.player.backend.seek_count == self.seek_count):
+                w.last = True, True, None
+                w.submit("play")
+            else:
+                w.last = None
 
     def state_changed(self, state):
         if state in (PlaybackState.NO_MEDIA, PlaybackState.ERROR):
@@ -74,7 +103,10 @@ class PlaybackCoordinator(QObject):
 
     def release(self):
         self.suspended = True
-        self.file_changed()
+        self.previous = None
+        for w in self.workers.values():
+            w.release()
+            w.source = w.last = None
 
     def released(self):
         return all(not w.closing and not w.pending and not w.queue and w.snapshot.get("released")
@@ -86,8 +118,7 @@ class PlaybackCoordinator(QObject):
     def shutdown(self):
         self.closing = True
         self.timer.stop()
-        for w in list(self.workers.values()):
-            w.shutdown()
+        self.close_all()
 
     def tick(self):
         c, player = self.channels, self.player
@@ -100,8 +131,10 @@ class PlaybackCoordinator(QObject):
         pos = player.backend.settled_position()
         if pos is None:
             return
-        # Includes native A-B wraps that don't issue a PlayerController seek.
-        if self.previous is not None and pos < self.previous - .001:
+        # A short native loop may wrap even if consecutive samples increase.
+        if player.backend.seek_count != self.seek_count or (
+                self.previous is not None and pos < self.previous - .001):
+            self.seek_count = player.backend.seek_count
             self.invalidate()
         self.previous = pos
         playing = not player.backend.is_paused()
@@ -114,15 +147,19 @@ class PlaybackCoordinator(QObject):
                 if not w.snapshot["released"]:
                     w.release()
                     continue
+                if not route.uid:
+                    continue  # The audio probe enumerates endpoints before choosing a track.
                 if route.uid not in c.package.tracks:
-                    continue  # Never silently substitute a track on file change.
+                    w.fail("出力先のトラックが見つかりません。")
+                    continue
                 w.source = player.current_file, reference, route.device
                 if route.kind == "audio":
                     w.submit("set_output_device", device=route.device)
                     w.submit("set_volume", volume=route.volume)
                     w.submit("set_mute", mute=route.mute)
                 w.submit("load", path=str(player.current_file), identity=c.package.identity,
-                         referenceUid=reference, trackUid=route.uid, mix=route.mix)
+                         referenceUid=reference, trackUid=route.uid, mix=route.mix,
+                         slot=w.slot, screen=c.window.screen().name())
                 w.last = None
                 w.mix = route.mix
                 continue
@@ -151,27 +188,3 @@ class PlaybackCoordinator(QObject):
             elif monotonic() >= w.poll_at:
                 w.poll_at = monotonic() + .2
                 w.submit("get_state")
-
-
-class OutputSession:
-    """Opt-in MainWindow mixin. Join the existing reader barrier for both saves."""
-
-    def release_chapter_readers(self):
-        self.outputs.release()
-        super().release_chapter_readers()
-
-    def chapter_readers_idle(self):
-        return self.outputs.released() and super().chapter_readers_idle()
-
-    def resume_chapter_readers(self, path):
-        super().resume_chapter_readers(path)
-        self.outputs.resume()
-
-    def closeEvent(self, event):
-        if self.outputs.workers and not self.chapters.session:
-            event.ignore()
-            if not self.outputs.closing:
-                self.outputs.drained.connect(self.close)
-                self.outputs.shutdown()
-            return
-        super().closeEvent(event)

@@ -166,6 +166,10 @@ class SaveSession(QObject):
     def _finish(self):
         if self.plan and not self.restore_error:
             self.window.resume_chapter_readers(self.path)
+        if self.restore_error and self.window.outputs:
+            for worker in list(self.window.outputs.workers.values()):
+                worker.fail("保存後の再生を復元できません。" + self.restore_error)
+            self.window.outputs.resume()
         self.player.resume_refresh(self.restore_error)
         self.finished()
         self.deleteLater()

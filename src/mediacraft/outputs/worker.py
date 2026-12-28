@@ -11,6 +11,7 @@ from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Signal
 class PlaybackWorker(QProcess):
     changed = Signal(str)
     ended = Signal()
+    closing_changed = Signal()
 
     def __init__(self, parent, worker_id, kind):
         super().__init__(parent)
@@ -20,6 +21,8 @@ class PlaybackWorker(QProcess):
         self.queue = deque()
         self.snapshot = {}
         self.devices = {}
+        self.window_state = None
+        self.user_closed = False
         self.failure = None
         self.abnormal = self.closing = self.closed = False
         self.timeout = QTimer(self, singleShot=True)
@@ -78,6 +81,14 @@ class PlaybackWorker(QProcess):
         while self.canReadLine():
             try:
                 reply = json.loads(bytes(self.readLine()))
+                if reply.get("event") == "userClose":
+                    self.user_closed = True
+                    self.shutdown()
+                    continue
+                if reply.get("event") == "window":
+                    if not self.closing and reply["track_uid"] == self.route.uid:
+                        self.window_state = reply
+                    continue
                 if not self.matches(reply):
                     continue
                 if reply["error"] or not reply["applied"]:
@@ -118,6 +129,7 @@ class PlaybackWorker(QProcess):
             self.queue.clear()
             self.send("close", {})
             self.closeWriteChannel()
+            self.closing_changed.emit()
 
     def expired(self):
         if self.closing:

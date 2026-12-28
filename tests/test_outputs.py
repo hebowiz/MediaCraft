@@ -56,3 +56,57 @@ def test_no_default_device_or_arbitrary_commands():
         engine.output("auto")
     with pytest.raises(ValueError):
         engine.execute("command", {"args": []})
+
+
+def test_video_seek_rejects_unrelated_frame_and_follows_vfr():
+    from mediacraft.outputs.engine import verify_video_position
+    t = SimpleNamespace(presentation=(0, 1.6, 1.68, 1.8, 7.2), fps=25)
+    verify_video_position(t, 1.64, 1.68)
+    verify_video_position(t, 1.64, 1.6)
+    for value in (1.627, 7.2, 1.68):
+        with pytest.raises(ValueError):
+            verify_video_position(t, 1.6, value)
+    with pytest.raises(ValueError):
+        verify_video_position(t, 20, 25)
+
+
+def test_window_placement_keeps_title_and_scales_to_desktop():
+    from PySide6.QtCore import QRect
+    from mediacraft.outputs.window import initial_rect
+    area = QRect(-1920, -240, 1920, 1040)
+    assert initial_rect(area, 16/9, 0).size().toTuple() == (480, 270)
+    for aspect in [16/9, 4/3, .3, 2.8]:
+        frames = [initial_rect(area, aspect, slot) for slot in range(40)]
+        assert all(area.contains(rect) and abs(rect.width() - aspect * rect.height()) < 2 for rect in frames)
+        assert len({r.getRect() for r in frames}) == len(frames)
+
+
+def test_independent_display_controls(qtbot):
+    from PySide6.QtCore import Qt
+    from mediacraft.outputs.window import VideoWindow
+    w = VideoWindow()
+    qtbot.addWidget(w)
+    w.configure_window(dict(uid="43", slot=1, screen="", aspect=4/3, title="MediaCraft — Video CH 2 — PC"))
+    qtbot.waitExposed(w)
+    w.visibility.emit(True)
+    native = int(w.surface.winId())
+    qtbot.mouseDClick(w.surface, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(w.isFullScreen)
+    w.pin.trigger()
+    assert w.isFullScreen() and w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    w.visibility.emit(False)
+    assert w.isVisible() and w.surface.isHidden()
+    qtbot.keyClick(w, Qt.Key.Key_Escape)
+    qtbot.waitUntil(lambda: not w.isFullScreen())
+    w.pin.trigger()
+    w.showMinimized()
+    qtbot.waitUntil(w.isMinimized)
+    w.showMaximized()
+    qtbot.waitUntil(w.isMaximized)
+    w.full.trigger()
+    assert w.isFullScreen()
+    w.full.trigger()
+    assert w.isMaximized()
+    assert int(w.surface.winId()) == native
+    with qtbot.waitSignal(w.user_close):
+        w.close()

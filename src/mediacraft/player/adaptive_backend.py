@@ -65,6 +65,10 @@ class AdaptiveBackend(PlayerBackend):
     def zero_origin(self) -> bool:
         return self._active.zero_origin()
 
+    @property
+    def seek_count(self):
+        return self._active.seek_count
+
     def settled_position(self) -> float | None:
         return self._active.settled_position()
 

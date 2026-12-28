@@ -1,4 +1,5 @@
 """One isolated libmpv. All potentially blocking calls run off the Qt thread."""
+from bisect import bisect_left
 from dataclasses import replace
 import importlib
 from pathlib import Path
@@ -29,6 +30,20 @@ def interval(start, end, reference):
     if end <= start:
         raise ValueError("Unknown track limits")
     return (start-reference)/NS, (end-reference)/NS
+
+
+def verify_video_position(track, target, actual):
+    # mpv can present the adjacent sample for an in-between time. Inside the
+    # existing bounded index, reject unrelated GOPs and non-video positions.
+    times = track.presentation
+    if times and times[0] <= target <= times[-1]:
+        i = bisect_left(times, target - 1e-6)
+        candidates = times[max(i-1, 0):i+1] if abs(times[i]-target) > 1e-6 else (times[i],)
+        valid = any(abs(actual - t) <= .001 for t in candidates)
+    else:
+        valid = abs(actual - target) <= max(.25, 2 / (track.fps or 25))
+    if not valid:
+        raise ValueError(f"映像位置を確認できません（要求 {target:.3f} 秒、実測 {actual:.3f} 秒）")
 
 
 def wait_for(test, cancel):
@@ -96,7 +111,7 @@ class Engine:
         self.p.lavfi_complex = ""
         self.p.vid = "auto" if self.kind == "video" else "no"
         self.p.aid = "auto" if self.kind == "audio" else "no"
-        self.path = self.plan = self.package = self.uid = self.bounds = None
+        self.path = self.plan = self.package = self.uid = self.track = self.bounds = None
         self.ready = False
 
     def load(self, data):
@@ -131,7 +146,9 @@ class Engine:
                 end = tail_end(c, c.streams[t.index], self.cancel, t.start)
         self.bounds = interval(t.start, end, self.reference)
         p = self.p
-        p.hr_seek_demuxer_offset = self.plan.preroll
+        # A single video has its own keyframe index. The composite graph's
+        # multi-stream preroll would decode seconds of unused 4K video here.
+        p.hr_seek_demuxer_offset = self.plan.preroll if self.kind == "audio" else 0
         # Only allow an internally built mixer graph. Never accept filter text via IPC.
         mix = data.get("mix", [])
         if mix:
@@ -152,6 +169,7 @@ class Engine:
                 p.aid = t.id
         wait_for(lambda: any(r["selected"] and r["type"] == self.kind and r["id"] == t.id
                              for r in p.track_list), self.cancel)
+        self.track = t
         self.uid = uid
         self.ready = True
         self.check_output()
@@ -161,11 +179,14 @@ class Engine:
         return None if pos is None else pos + (self.origin-self.reference)/NS
 
     def seek(self, value):
-        self.silence()
         if not self.bounds[0] <= value < self.bounds[1]:
+            self.silence()
             return
+        self.p.pause = True
         self.backend.seek_absolute(value + (self.reference-self.origin)/NS)
         wait_for(lambda: self.backend.settled_position() is not None, self.cancel)
+        if self.kind == "video":
+            verify_video_position(self.track, value + self.reference/NS, self.p.time_pos + self.origin/NS)
         self.check_output()
         self.active = True
         if self.kind == "video":

@@ -10,6 +10,7 @@ from PySide6.QtGui import QAction
 class ChannelController(QObject):
     completed = Signal(int, object, object)
     changing = Signal()
+    outputs_changed = Signal()
 
     def __init__(self, window):
         super().__init__(window)
@@ -18,6 +19,9 @@ class ChannelController(QObject):
         self.backend = self.player.backend
         self.action = QAction("マルチCH…", window)
         self.action.triggered.connect(self.open)
+        self.output_action = QAction("独立映像出力…", window)
+        self.output_action.triggered.connect(lambda: self.open(outputs=True))
+        self.output_errors = {}
         self.player.check_packages = not window.preview and hasattr(self.backend, "package_info")
         self.commands = []
         if not window.preview:
@@ -50,6 +54,9 @@ class ChannelController(QObject):
         self.pool.clear()
         self.cancel = Event()
         self.action.setEnabled(False)
+        self.output_action.setEnabled(False)
+        self.video_uids = {}
+        self.output_errors.clear()
         self.check = self.pending = bool(path)
         self.failed = self.busy = self.close_requested = False
         self.plan = self.request = self.applying = None
@@ -238,6 +245,8 @@ class ChannelController(QObject):
             self.window.preview.applied(result)
         self._set_interactive(result.inset is not None)
         self.action.setEnabled(True)
+        self.video_uids = self.output_tracks()
+        self.output_action.setEnabled(bool(self.video_uids))
         if result.reference and (not old or old.reference != result.reference):
             if old or result.offset:
                 self.window._ab_repeat_controller.clear()
@@ -255,8 +264,54 @@ class ChannelController(QObject):
                     or chapters.session or chapters.prompting or self.window._frame_controller.stepping
                     or chapters.slider.isSliderDown() or (self.pip and self.pip.handle))
 
+    def output_tracks(self):
+        path = self.player.current_file
+        if (self.window.preview or not path or path.suffix.lower() != ".mkv"
+                or not self.package or not self.plan or not self.plan.reference
+                or not path.is_absolute() or path.drive.startswith("\\")
+                or len(self.package.tracks) < 2):
+            return {}
+        if path.drive:
+            import ctypes
+            if ctypes.windll.kernel32.GetDriveTypeW(path.anchor) == 4:  # DRIVE_REMOTE
+                return {}
+        try:
+            ids = self.package.ids(self.plan)
+        except ValueError:
+            return {}
+        return {ids[t.index]: t for t in self.plan.choices("video")
+                if t.width and t.height and t.end > t.start}
+
+    def show_output(self, uid, enabled):
+        if uid not in self.video_uids or self.window.chapters.session:
+            self.outputs_changed.emit()
+            return
+        outputs = self.window.outputs
+        if enabled:
+            from mediacraft.outputs.coordinator import PlaybackCoordinator, Route
+            if outputs is None:
+                self.window.outputs = outputs = PlaybackCoordinator(self.window)
+                outputs.changed.connect(self.outputs_changed)
+                outputs.failed.connect(self.output_error)
+            if uid not in outputs.workers and not outputs.closing and not outputs.suspended:
+                self.output_errors.pop(uid, None)
+                outputs.add(uid, Route("video", uid))
+        elif outputs and uid in outputs.workers:
+            outputs.workers[uid].shutdown()
+        self.outputs_changed.emit()
+
+    def output_error(self, uid, reason):
+        if uid in self.video_uids:
+            track = self.video_uids[uid]
+            message = f"映像CH {track.id} の独立出力を停止しました。{reason}"
+            self.output_errors[uid] = message
+            self.window.statusBar().showMessage(message, 12000)
+            self.window._show_toast(message)
+            self.outputs_changed.emit()
+
     def update_commands(self):
         ready = self.available()
+        self.output_action.setEnabled(bool(self.video_uids and self.package and ready))
         writable = ready and self.package and not self.window.chapters.unknown
         saved = writable and self.package.raw
         for action, enabled in zip(self.commands, (writable and (self.plan or self.single),
@@ -316,13 +371,15 @@ class ChannelController(QObject):
             chapters.session = ConfigurationSession(chapters, delete)
             chapters.session.start()
 
-    def open(self):
+    def open(self, *, outputs=False):
         if not self.plan or self.window.chapters.session:
             return
         if not self.dialog:
             from mediacraft.ui.channel_dialog import ChannelDialog
             self.dialog = ChannelDialog(self)
         self.window._set_fullscreen_cursor_hidden(False)
+        if self.dialog.tabs:
+            self.dialog.tabs.setCurrentIndex(1 if outputs else 0)
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()

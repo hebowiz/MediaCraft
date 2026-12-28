@@ -1,4 +1,4 @@
-"""Opt-in Windows tests for the prototype. Each invocation uses one main libmpv."""
+"""Opt-in Windows tests for independent outputs. Each invocation uses one main libmpv."""
 import os
 from pathlib import Path
 from time import perf_counter
@@ -8,23 +8,17 @@ from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from mediacraft.chapters import service
-from mediacraft.outputs.coordinator import OutputSession, PlaybackCoordinator, Route
+from mediacraft.outputs.coordinator import PlaybackCoordinator, Route
 from mediacraft.player import attachments
 from mediacraft.ui.main_window import MainWindow
-from output_media import sample
+from output_media import high_resolution, sample
 
 pytestmark = pytest.mark.skipif(not os.getenv("MEDIACRAFT_TEST_OUTPUTS"), reason="independent output probe")
 TOOLS = str(Path(__file__).resolve().parents[1] / "vendor" / "mkvtoolnix")
 
 
-class Window(OutputSession, MainWindow):
-    def __init__(self):
-        super().__init__()
-        self.outputs = PlaybackCoordinator(self)
-
-
 @pytest.fixture
-def window(qtbot, tmp_path, monkeypatch):
+def main_player(qtbot, tmp_path, monkeypatch):
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
@@ -33,7 +27,7 @@ def window(qtbot, tmp_path, monkeypatch):
     for module in (attachments, service):
         monkeypatch.setattr(module, "prepare", lambda *args, fn=module.prepare:
                             fn(*args[:-1], tmp_path / "recovery"))
-    w = Window()
+    w = MainWindow()
     w._settings.set_mkvtoolnix_directory(TOOLS)
     w.show()
     qtbot.waitUntil(lambda: w._player_initialized)
@@ -41,8 +35,14 @@ def window(qtbot, tmp_path, monkeypatch):
     yield w
     w.chapters.model.items = w.chapters.model.saved
     w.close()
-    qtbot.waitUntil(lambda: not w.outputs.workers and not w.isVisible(), timeout=10000)
+    qtbot.waitUntil(lambda: (not w.outputs or not w.outputs.workers) and not w.isVisible(), timeout=10000)
     assert not warnings, warnings
+
+
+@pytest.fixture
+def window(main_player):
+    main_player.outputs = PlaybackCoordinator(main_player)
+    return main_player
 
 
 def load(qtbot, w, path):
@@ -87,8 +87,8 @@ def test_control(window, qtbot, tmp_path):
     import ctypes
     for worker, index in zip(workers[:2], [2, 0]):
         user = ctypes.windll.user32
-        user.FindWindowW.restype = ctypes.c_void_p
-        handle = user.FindWindowW(None, f"MediaCraft • Video {worker.processId()}")
+        qtbot.waitUntil(lambda: bool(worker.window_state))
+        handle = worker.window_state["window_id"]
         assert handle and user.IsWindowVisible(ctypes.c_void_p(handle))
         worker.submit("get_state", probeFrame=True)
         wait(qtbot, [worker], lambda s: "bgr" in s)
@@ -208,7 +208,10 @@ def test_profile(window, qtbot, tmp_path):
     import json
 
     seconds = int(os.environ["OUTPUT_SECONDS"])
-    video, audio = load(qtbot, window, sample(tmp_path, multi=True, duration=max(900, seconds+120)))
+    size = os.getenv("OUTPUT_SIZE")
+    movie = (high_resolution(tmp_path, size, seconds) if size else
+             sample(tmp_path, multi=True, duration=max(900, seconds+120)))
+    video, audio = load(qtbot, window, movie)
     qtbot.waitUntil(window.chapter_readers_idle, timeout=30000)
     player = window._controller
     coordinator = window.outputs
@@ -223,7 +226,7 @@ def test_profile(window, qtbot, tmp_path):
         player.set_speed(1)
         player.seek_absolute(2)
         qtbot.waitUntil(lambda: player.backend.settled_position() == 2)
-        row = dict(case=label)
+        row = dict(case=label, size=size)
         data = {}
         def note(key, child, op):
             if op in ("initialize", "load", "seek", "play"):
@@ -327,7 +330,7 @@ def test_profile(window, qtbot, tmp_path):
         measure("warmup", [], 5)
     for label, indices in zip("0ABCDE", ([], [0], [0, 1], [2], [2, 3], [0, 1, 2, 3])):
         if label in os.getenv("OUTPUT_CASES", "0ABCDE"):
-            measure(label, indices, seconds if label == "E" else 4)
+            measure(label, indices, seconds if label == ("B" if size else "E") else 4)
 
 
 def test_save_and_navigation(window, qtbot, tmp_path):
@@ -384,6 +387,9 @@ def test_save_and_navigation(window, qtbot, tmp_path):
     service.exclusive(path)
     for item in [path, other, path]:
         load(qtbot, w, item)
+    assert not w.outputs.workers
+    players = [w.outputs.add("v", Route("video", video[1])),
+               w.outputs.add("a", Route("audio", audio[1], "null"))]
     ctrl.seek_absolute(2)
     restored()
     service.exclusive(other)
@@ -447,6 +453,10 @@ def test_remux(window, qtbot, tmp_path):
         videos, sounds = load(qtbot, window, path)
         assert videos == (v if path == src else v[::-1])
         assert sounds == (a if path == src else a[::-1])
+        qtbot.waitUntil(lambda: not window.outputs.workers)
+        assert all(child.closed and not child.failure for child in workers)
+        workers = [window.outputs.add("v", Route("video", v[1])),
+                   window.outputs.add("a", Route("audio", a[1], "null"))]
         wait(qtbot, workers, lambda s: s["position"] is not None)
         assert [x.snapshot["trackUid"] for x in workers] == [v[1], a[1]]
         assert all(x.source[0] == path for x in workers)
@@ -454,3 +464,303 @@ def test_remux(window, qtbot, tmp_path):
     workers[1].route.uid = a[0]
     wait(qtbot, workers, lambda s: s["trackUid"] in (v[0], a[0]) and s["position"] is not None)
     service.exclusive(src)
+
+
+def open_video_windows(qtbot, w, *uids):
+    ctrl = w.channels
+    assert ctrl.output_action.isEnabled()
+    assert ctrl.output_action in w._video_menu.actions()
+    assert any(ctrl.output_action in a.menu().actions() for a in w.menuBar().actions()
+               if a.menu() and "再生" in a.text())
+    ctrl.output_action.trigger()
+    dialog = ctrl.dialog
+    assert dialog.tabs.currentIndex() == 1
+    for key in uids:
+        dialog.output_boxes[key].click()
+    workers = [w.outputs.workers[key] for key in uids]
+    wait(qtbot, workers, lambda s: s["ready"])
+    qtbot.waitUntil(lambda: all(x.window_state for x in workers))
+    dialog.hide()
+    return workers
+
+
+def test_video_lifecycle(main_player, qtbot, tmp_path, monkeypatch):
+    import ctypes
+    import psutil
+    from unittest.mock import Mock
+    w = main_player
+    assert not w.outputs and not w.channels.output_action.isEnabled()
+    path = sample(tmp_path)
+    video, _ = load(qtbot, w, path)
+    ctrl, player = w.channels, w._controller
+    assert w.outputs is None
+    a, b = open_video_windows(qtbot, w, *video)
+    dialog = ctrl.dialog
+    assert a.window_state["geometry"] != b.window_state["geometry"]
+    qtbot.waitUntil(lambda: w.chapters.snapshot is not None)
+    player.seek_absolute(2)
+    wait(qtbot, [a, b], lambda s: abs((s["position"] or 0)-2) < .001)
+    assert a.snapshot["ao"] is None and b.snapshot["ao"] is None
+    w.chapters.add()
+    assert w.chapters.model.dirty
+    with monkeypatch.context() as m:
+        m.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Cancel)
+        assert not w.close()
+        w._load_file(str(sample(tmp_path, multi=True)))
+        assert player.current_file == path and not a.closing and not b.closing
+    w.chapters.discard()
+    with monkeypatch.context() as m:
+        m.setattr(w, "composer", Mock(request_close=lambda: False))
+        assert not w.close()
+        assert not a.closing and not b.closing
+    # WM_CLOSE is delivered to our own top-level window, as with its title bar.
+    hwnd = ctypes.c_void_p(a.window_state["window_id"])
+    assert ctypes.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
+    qtbot.waitUntil(lambda: video[0] not in w.outputs.workers)
+    assert a.user_closed and a.closed and not a.failure
+    assert not dialog.output_boxes[video[0]].isChecked() and not b.closing
+    a, = open_video_windows(qtbot, w, video[0])
+    player.toggle_play_pause()
+    wait(qtbot, [a, b], lambda s: s["playbackState"] == "playing")
+    pos = player.backend.position()
+    a.kill()
+    qtbot.waitUntil(lambda: video[0] in ctrl.output_errors)
+    assert dialog.output_messages[video[0]].text() and not dialog.output_boxes[video[0]].isChecked()
+    qtbot.waitUntil(lambda: player.backend.position() > pos + .2)
+    assert not b.closing and len(w.outputs.workers) == 1
+    a, = open_video_windows(qtbot, w, video[0])
+    assert not ctrl.output_errors
+    dialog.output_boxes[video[0]].click()
+    qtbot.waitUntil(lambda: len(w.outputs.workers) == 1)
+    dialog.close_outputs.click()
+    qtbot.waitUntil(lambda: not w.outputs.workers)
+    assert not w.outputs.timer.isActive()
+    workers = open_video_windows(qtbot, w, *video)
+    pids = [x.processId() for x in workers]
+    w.close()
+    qtbot.waitUntil(lambda: not w.isVisible() and not w.outputs.workers)
+    assert all(x.closed and not x.failure for x in workers)
+    assert not any(psutil.pid_exists(pid) for pid in pids)
+
+
+def test_video_timeline(main_player, qtbot, tmp_path):
+    w = main_player
+    player, ctrl = w._controller, w.channels
+    video, _ = load(qtbot, w, sample(tmp_path, multi=True, duration=18))
+    a, b = open_video_windows(qtbot, w, video[1], video[2])
+    wait(qtbot, [a], lambda s: s["playbackState"] == "paused")
+    assert b.snapshot["playbackState"] == "outside"
+    player.seek_absolute(2)
+    wait(qtbot, [a, b], lambda s: abs((s["position"] or 0)-2) < .001)
+    dialog = ctrl.dialog
+    dialog.sub.setCurrentIndex(1)
+    dialog.pip.click()
+    qtbot.waitUntil(lambda: ctrl.available() and bool(ctrl.plan.inset), timeout=10000)
+    assert ctrl.package.numbers[ctrl.plan.inset.track.number] == a.route.uid
+    dialog.reference.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: ctrl.available() and ctrl.plan.reference == dialog.videos[1], timeout=10000)
+    wait(qtbot, [a, b], lambda s: s["referenceNs"] == 0 and s["position"] is not None)
+    assert abs(a.snapshot["position"]-player.backend.position()) < .04
+    for t in [1, 5, 6, 2.4]:
+        player.seek_absolute(t)
+    qtbot.waitUntil(lambda: player.backend.settled_position() == pytest.approx(2.4, abs=.001))
+    wait(qtbot, [a, b], lambda s: abs((s["position"] or 0)-2.4) < .001)
+    w._frame_controller.set_inspection_mode(True)
+    for step in [1, -1]:
+        previous = player.backend.position()
+        w._request_frame_step(step)
+        qtbot.waitUntil(lambda: (player.backend.settled_position() is not None
+                                and (player.backend.position()-previous)*step > 0))
+        pos = player.backend.position()
+        wait(qtbot, [a], lambda s: abs(s["position"]-pos) < .001)
+        wait(qtbot, [b], lambda s: abs(s["position"]-pos) < .101)
+    w._frame_controller.set_inspection_mode(False)
+    player.set_ab_loop(2.4, 2.6)
+    start = player.backend.seek_count
+    records = []
+    a.changed.connect(lambda op: records.append(a.snapshot["position"]) if op == "seek" else None)
+    player.toggle_play_pause()
+    qtbot.waitUntil(lambda: player.backend.seek_count-start >= 8, timeout=7000)
+    print("short loop seeks", player.backend.seek_count-start, records)
+    assert len(records) >= 6 and all(2.35 <= value <= 2.65 for value in records)
+    assert not a.failure and not b.failure
+    player.set_ab_loop(None, None)
+    wait(qtbot, [a, b], lambda s: s["playbackState"] == "playing" and s["position"] > 3)
+
+
+def test_video_desktop(main_player, qtbot, tmp_path):
+    import ctypes as ct
+    from ctypes import wintypes as wt
+    from PySide6.QtGui import QGuiApplication
+
+    w = main_player
+    player = w._controller
+    video, _ = load(qtbot, w, sample(tmp_path, multi=True))
+    child, = open_video_windows(qtbot, w, video[2])
+    hwnd = child.window_state["window_id"]
+    user = ct.WinDLL("user32")
+    handle = wt.HWND(hwnd)
+    title = ct.create_unicode_buffer(256)
+    user.GetWindowTextW(handle, title, 256)
+    assert title.value == "MediaCraft — Video CH 3 — 同名"
+    assert user.IsWindowVisible(handle)
+    monitors = QGuiApplication.screens()
+    print("screens", [(s.name(), s.geometry().getRect(), s.devicePixelRatio()) for s in monitors])
+    screen = monitors[1] if len(monitors) > 1 else monitors[0]
+    area = screen.availableGeometry()
+    scale = screen.devicePixelRatio()
+    assert user.SetWindowPos(handle, None, area.x()+120, area.y()+100,
+                             round(640*scale), round(480*scale), 0x0040)
+    qtbot.waitUntil(lambda: child.window_state["geometry"][2] > 500)
+
+    def center():
+        rect = wt.RECT()
+        user.GetClientRect(handle, ct.byref(rect))
+        # Request only the worker's own client area, even if another window
+        # covers the same screen location. Include DWM-composed child content.
+        gdi = ct.windll.gdi32
+        gdi.CreateCompatibleDC.restype = wt.HDC
+        gdi.CreateCompatibleBitmap.restype = wt.HBITMAP
+        gdi.SelectObject.restype = wt.HANDLE
+        user.GetDC.restype = wt.HDC
+        dc = wt.HDC(user.GetDC(handle))
+        mem = wt.HDC(gdi.CreateCompatibleDC(dc))
+        bmp = wt.HBITMAP(gdi.CreateCompatibleBitmap(dc, rect.right, rect.bottom))
+        old = wt.HANDLE(gdi.SelectObject(mem, bmp))
+        try:
+            assert user.PrintWindow(handle, mem, 3)
+            rgb = gdi.GetPixel(mem, rect.right//2, rect.bottom//2)
+            return tuple((rgb >> n) & 255 for n in (0, 8, 16))
+        finally:
+            gdi.SelectObject(mem, old)
+            gdi.DeleteObject(bmp)
+            gdi.DeleteDC(mem)
+            user.ReleaseDC(handle, dc)
+
+    def black():
+        return max(center()) < 12
+
+    def blue():
+        return center()[2] > 220 and center()[0] < 32
+
+    def key(window, code):
+        for msg in (0x100, 0x101):
+            assert user.PostMessageW(window, msg, code, 1)
+
+    def double_click():
+        user.GetWindow.restype = wt.HWND
+        surface = wt.HWND(user.GetWindow(handle, 5))
+        for _ in range(2):
+            assert user.PostMessageW(surface, 0x201, 1, 0x00640064)
+            assert user.PostMessageW(surface, 0x202, 0, 0x00640064)
+            qtbot.wait(50)
+    print("initial", center(), child.window_state, "visible", user.IsWindowVisible(handle))
+    qtbot.waitUntil(black)
+    player.seek_absolute(2)
+    wait(qtbot, [child], lambda s: s["position"] == 2)
+    qtbot.waitUntil(blue)
+    print("video", center(), child.window_state)
+    double_click()
+    qtbot.waitUntil(lambda: child.window_state["fullscreen"])
+    assert not w.isFullScreen()
+    rect = wt.RECT()
+    user.GetWindowRect(handle, ct.byref(rect))
+    assert rect.left == screen.geometry().left()
+    assert abs(rect.right - rect.left - screen.geometry().width()*scale) <= 1
+    player.seek_absolute(11.)
+    qtbot.waitUntil(black)
+    assert child.window_state["fullscreen"] and user.IsWindowVisible(handle)
+    player.seek_absolute(2)
+    qtbot.waitUntil(blue)
+    key(handle, 0x1b)
+    qtbot.waitUntil(lambda: not child.window_state["fullscreen"])
+    w.toggle_fullscreen()
+    qtbot.waitUntil(w.isFullScreen)
+    assert not child.window_state["fullscreen"]
+    w.toggle_fullscreen()
+    assert player.backend.is_paused()
+    # Find the Qt popup belonging to this worker, never another application's menu.
+    def popup():
+        found = []
+        @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        def visit(h, _):
+            if h != hwnd and user.IsWindowVisible(wt.HWND(h)):
+                name = ct.create_unicode_buffer(256)
+                user.GetClassNameW(wt.HWND(h), name, 256)
+                if "Popup" in name.value or "Menu" in name.value:
+                    found.append(wt.HWND(h))
+            return True
+        user.EnumThreadWindows(user.GetWindowThreadProcessId(handle, None), visit, 0)
+        return found
+
+    surface = wt.HWND(user.GetWindow(handle, 5))
+    assert user.PostMessageW(surface, 0x204, 2, 0x00780078)
+    assert user.PostMessageW(surface, 0x205, 0, 0x00780078)
+    qtbot.waitUntil(lambda: bool(popup()))
+    menu = popup()[0]
+    user.GetClientRect(menu, ct.byref(rect))
+    item = (rect.right//2) | ((rect.bottom//2) << 16)
+    for event in (0x200, 0x201, 0x202):
+        assert user.PostMessageW(menu, event, int(event == 0x201), item)
+    qtbot.waitUntil(lambda: child.window_state["topmost"])
+    assert user.GetWindowLongW(handle, -20) & 8
+    qtbot.waitUntil(blue)
+    double_click()
+    qtbot.waitUntil(lambda: child.window_state["fullscreen"])
+    state = dict(child.window_state)
+    pid = child.processId()
+    player.set_speed(1.25)
+    w.channels.save()
+    assert w.chapters.session
+    qtbot.waitUntil(lambda: w.chapters.session is None, timeout=35000)
+    wait(qtbot, [child], lambda s: s["speed"] == 1.25 and s["playbackState"] == "paused"
+         and abs(s["position"]-2) < .001)
+    qtbot.waitUntil(blue)
+    assert child.window_state == state and child.processId() == pid
+    print("restored", state)
+
+
+def test_video_save(main_player, qtbot, tmp_path, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from mediacraft.player.channels import Strip
+
+    # Same interpreter pair as MediaCraft.bat.
+    for attr in ("executable", "_base_executable"):
+        path = Path(getattr(sys, attr)).with_name("pythonw.exe")
+        assert path.is_file()
+        monkeypatch.setattr(sys, attr, str(path))
+
+    w = main_player
+    video, _ = load(qtbot, w, sample(tmp_path, duration=40))
+    player = w._controller
+    qtbot.waitUntil(lambda: w.chapters.snapshot is not None)
+    a, b = open_video_windows(qtbot, w, *video)
+    pids = [x.processId() for x in (a, b)]
+    states = [x.window_state for x in (a, b)]
+    player.seek_absolute(2)
+    wait(qtbot, [a, b], lambda s: abs((s["position"] or 0)-2) < .001)
+    w.chapters.add()
+    player.set_speed(1.25)
+    player.toggle_play_pause()
+    wait(qtbot, [a, b], lambda s: s["playbackState"] == "playing" and s["position"] > 2.3)
+    w.chapters.save()
+    assert w.chapters.session
+    qtbot.waitUntil(lambda: not w.chapters.session, timeout=35000)
+    assert not w.chapters.model.dirty
+    wait(qtbot, [a, b], lambda s: s["playbackState"] == "playing" and s["speed"] == 1.25)
+    assert not player.backend.is_paused()
+    assert [x.processId() for x in (a,b)] == pids
+    assert [x.window_state for x in (a,b)] == states
+    player.toggle_play_pause()
+    plan = replace(w.channels.plan, mixer=(Strip(True), Strip(True, -6)))
+    w.channels.change(plan)
+    qtbot.waitUntil(lambda: w.channels.plan == plan and w.channels.available())
+    w.channels.save()
+    assert w.chapters.session
+    qtbot.waitUntil(lambda: not w.chapters.session, timeout=35000)
+    wait(qtbot, [a, b], lambda s: s["playbackState"] == "paused" and s["speed"] == 1.25)
+    assert w.channels.package.restore(plan) == plan
+    assert [x.processId() for x in (a,b)] == pids
+    assert [x.window_state for x in (a,b)] == states
+    assert all(abs(player.backend.position()-x.snapshot["position"]) < .04 for x in (a, b))

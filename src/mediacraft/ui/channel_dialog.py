@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGridLayout,
-    QGroupBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QGroupBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from mediacraft.player.channels import Inset, Strip, inset_rect
@@ -28,6 +28,14 @@ class ChannelDialog(QDialog):
         self.syncing = True
         self.setWindowTitle("マルチCH")
         layout = QVBoxLayout(self)
+        self.tabs = None
+        if controller.video_uids:
+            self.tabs = QTabWidget()
+            layout.addWidget(self.tabs)
+            settings = QWidget()
+            layout = QVBoxLayout(settings)
+            self.tabs.addTab(settings, "再生設定")
+            self.tabs.addTab(self.output_panel(), "独立映像出力")
         form = QFormLayout()
         layout.addLayout(form)
         self.videos = controller.plan.choices("video")
@@ -52,6 +60,49 @@ class ChannelDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.sync(controller.plan)
+
+    def output_panel(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.addWidget(QLabel("別ウィンドウに表示する映像を選択します。音声と再生操作はメイン画面で管理します。"))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        rows = QVBoxLayout(content)
+        self.output_boxes = {}
+        self.output_messages = {}
+        for uid, track in self.controller.video_uids.items():
+            box = QCheckBox(track.label.replace("&", "&&"))
+            box.clicked.connect(lambda checked, key=uid: self.controller.show_output(key, checked))
+            rows.addWidget(box)
+            self.output_boxes[uid] = box
+            error = QLabel()
+            error.setTextFormat(Qt.TextFormat.PlainText)
+            error.setWordWrap(True)
+            rows.addWidget(error)
+            self.output_messages[uid] = error
+        rows.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        self.close_outputs = QPushButton("独立映像ウィンドウをすべて閉じる")
+        self.close_outputs.setAutoDefault(False)
+        self.close_outputs.clicked.connect(lambda: self.controller.window.outputs.close_all())
+        layout.addWidget(self.close_outputs)
+        self.controller.outputs_changed.connect(self.sync_outputs)
+        self.sync_outputs()
+        return panel
+
+    def sync_outputs(self):
+        outputs = self.controller.window.outputs
+        workers = outputs.workers if outputs else {}
+        for uid, box in self.output_boxes.items():
+            worker = workers.get(uid)
+            box.setChecked(bool(worker and not worker.closing))
+            box.setEnabled(not (worker and worker.closing) and self.controller.package is not None)
+            message = self.controller.output_errors.get(uid, "")
+            self.output_messages[uid].setText(message)
+            self.output_messages[uid].setVisible(bool(message))
+        self.close_outputs.setEnabled(any(not w.closing for w in workers.values()))
 
     def video_panel(self):
         box = QGroupBox("ピクチャーインピクチャー")

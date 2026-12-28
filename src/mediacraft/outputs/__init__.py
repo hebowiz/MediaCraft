@@ -1,1 +1,1 @@
-"""Opt-in independent output feasibility probe. Never imported by normal playback."""
+"""Independent video outputs. Audio routing remains an opt-in probe."""
