@@ -47,8 +47,8 @@ class VideoWindow(QWidget):
         self.surface.hide()
         self.surface.installEventFilter(self)
         self.menu = QMenu(self)
-        self.menu.setStyleSheet("QMenu { background: palette(window); color: palette(window-text); }"
-                                " QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }")
+        self.menu.setStyleSheet("QMenu { background: #20232a; color: #e8e8e8; }"
+                                " QMenu::item:selected { background: #4776a8; }")
         self.full = self.menu.addAction("フルスクリーン")
         self.full.setCheckable(True)
         self.full.triggered.connect(self.toggle_fullscreen)

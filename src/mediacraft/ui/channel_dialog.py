@@ -36,6 +36,7 @@ class ChannelDialog(QDialog):
             layout = QVBoxLayout(settings)
             self.tabs.addTab(settings, "再生設定")
             self.tabs.addTab(self.output_panel(), "独立映像出力")
+            self.tabs.currentChanged.connect(self.fit_settings_tab)
         form = QFormLayout()
         layout.addLayout(form)
         self.videos = controller.plan.choices("video")
@@ -262,6 +263,11 @@ class ChannelDialog(QDialog):
         layout.addWidget(QLabel("ミックス時はステレオ出力。Mute を優先し、複数の Solo を併用できます。"))
         return box
 
+    def fit_settings_tab(self, index):
+        # The mixer has no reliable viewport geometry while its tab is hidden.
+        if index == 0 and self.strips and self._sized:
+            QTimer.singleShot(0, self, self.fit_screen)
+
     def showEvent(self, event):
         super().showEvent(event)
         if self.strips and not event.spontaneous() and not self._sized:
@@ -276,7 +282,13 @@ class ChannelDialog(QDialog):
         width = max(720, scroll.widget().sizeHint().width() + 28) + self.width() - scroll.width()
         frame = self.frameGeometry()
         extra = frame.height() - self.height()
-        self.resize(min(width, area.width() - 30), min(self.height(), area.height() - extra - 8))
+        height = self.height()
+        if self.tabs and self.tabs.currentIndex() == 0:
+            # Keep the first few strips visible without covering their controls
+            # with scroll bars. Larger mixes still scroll within the group.
+            height += max(0, min(190, scroll.widget().sizeHint().height() + 8) - scroll.height())
+            width = max(width, self.width())
+        self.resize(min(width, area.width() - 30), min(height, area.height() - extra - 8))
         center = frame.center()
         frame = self.frameGeometry()
         frame.moveCenter(center)

@@ -269,7 +269,7 @@ class ChannelController(QObject):
         if (self.window.preview or not path or path.suffix.lower() != ".mkv"
                 or not self.package or not self.plan or not self.plan.reference
                 or not path.is_absolute() or path.drive.startswith("\\")
-                or len(self.package.tracks) < 2):
+                or max(len(self.plan.choices(k)) for k in ("video", "audio")) < 2):
             return {}
         if path.drive:
             import ctypes
@@ -283,7 +283,8 @@ class ChannelController(QObject):
                 if t.width and t.height and t.end > t.start}
 
     def show_output(self, uid, enabled):
-        if uid not in self.video_uids or self.window.chapters.session:
+        if (uid not in self.video_uids or self.window.chapters.session
+                or not self.package):
             self.outputs_changed.emit()
             return
         outputs = self.window.outputs

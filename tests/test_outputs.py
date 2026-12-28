@@ -110,3 +110,28 @@ def test_independent_display_controls(qtbot):
     assert int(w.surface.winId()) == native
     with qtbot.waitSignal(w.user_close):
         w.close()
+
+
+def test_output_settings_require_local_identified_multichannel_mkv(tmp_path):
+    from dataclasses import replace
+    from mediacraft.player.channel_controller import ChannelController
+    from test_channels import sample
+
+    plan = sample()
+    fake = SimpleNamespace(
+        player=SimpleNamespace(current_file=tmp_path / "local.mkv"),
+        window=SimpleNamespace(preview=None), plan=plan,
+        package=SimpleNamespace(ids=lambda plan: {2: "111", 0: "333"}))
+    assert set(ChannelController.output_tracks(fake)) == {"111"}
+    fake.window.preview = object()
+    assert ChannelController.output_tracks(fake) == {}
+    fake.window.preview = None
+    for name in ("amv4.avi", "unsupported.mp4"):
+        fake.player.current_file = tmp_path / name
+        assert ChannelController.output_tracks(fake) == {}
+    fake.player.current_file = tmp_path / "single.mkv"
+    fake.plan = replace(plan, tracks=(plan.reference, plan.audio))
+    assert ChannelController.output_tracks(fake) == {}
+    fake.plan = plan
+    fake.package = None
+    assert ChannelController.output_tracks(fake) == {}

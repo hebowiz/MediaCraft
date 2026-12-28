@@ -1,0 +1,488 @@
+[
+  {
+    "case": "B",
+    "size": "1920x1080",
+    "setup_ms": 2451.28,
+    "start_ms": 229.02,
+    "start": {
+      "1": -80.0,
+      "0": -200.0
+    },
+    "gpu": {
+      "3d": 1.634,
+      "videodecode": 8.08,
+      "copy": 0.01
+    },
+    "seconds": 180,
+    "cpu_pct_1core": [
+      4.7,
+      3.9,
+      4.0
+    ],
+    "rss_mib": [
+      393.0,
+      345.3,
+      344.5
+    ],
+    "max_tick_ms": 55.55,
+    "end": {
+      "1": -40.0,
+      "0": -160.0
+    },
+    "speed": {
+      "0": -160.0,
+      "1": -40.0
+    },
+    "pause": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "seek_ms": 123.77,
+    "seek": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "ipc_ms": {
+      "0": {
+        "initialize": [
+          828.57
+        ],
+        "load": [
+          1483.43
+        ],
+        "seek": [
+          101.54,
+          212.79,
+          181.74,
+          96.17
+        ],
+        "play": [
+          3.06
+        ]
+      },
+      "1": {
+        "initialize": [
+          862.72
+        ],
+        "load": [
+          1121.76
+        ],
+        "seek": [
+          59.18,
+          104.79,
+          176.59,
+          93.22
+        ],
+        "play": [
+          4.18
+        ]
+      }
+    },
+    "before_resume_optimization": true
+  },
+  {
+    "case": "B",
+    "size": "3840x2160",
+    "setup_ms": 2243.79,
+    "start_ms": 516.83,
+    "start": {
+      "0": -480.0,
+      "1": -400.0
+    },
+    "gpu": {
+      "3d": 12.859,
+      "videodecode": 40.303,
+      "copy": 0.012
+    },
+    "seconds": 30,
+    "cpu_pct_1core": [
+      5.4,
+      4.6,
+      4.6
+    ],
+    "rss_mib": [
+      332.1,
+      285.2,
+      285.4
+    ],
+    "max_tick_ms": 40.79,
+    "end": {
+      "0": -440.0,
+      "1": -400.0
+    },
+    "speed": {
+      "0": -360.0,
+      "1": -320.0
+    },
+    "pause": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "seek_ms": 473.32,
+    "seek": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "ipc_ms": {
+      "0": {
+        "initialize": [
+          688.52
+        ],
+        "load": [
+          1117.6
+        ],
+        "seek": [
+          371.93,
+          471.03,
+          541.06,
+          436.93
+        ],
+        "play": [
+          0.5
+        ]
+      },
+      "1": {
+        "initialize": [
+          704.81
+        ],
+        "load": [
+          1109.91
+        ],
+        "seek": [
+          344.03,
+          424.08,
+          548.82,
+          424.96
+        ],
+        "play": [
+          5.11
+        ]
+      }
+    },
+    "before_resume_optimization": true
+  },
+  {
+    "case": "0",
+    "size": "1920x1080",
+    "setup_ms": 0.01,
+    "start_ms": 26.61,
+    "start": {},
+    "gpu": {
+      "3d": 0.844,
+      "videodecode": 3.541,
+      "copy": 0.002
+    },
+    "seconds": 4,
+    "cpu_pct_1core": [
+      4.3
+    ],
+    "rss_mib": [
+      249.3
+    ],
+    "max_tick_ms": 17.36,
+    "end": {},
+    "speed": {},
+    "pause": {},
+    "seek_ms": 10.87,
+    "seek": {},
+    "ipc_ms": {},
+    "before_resume_optimization": false
+  },
+  {
+    "case": "A",
+    "size": "1920x1080",
+    "setup_ms": 1691.45,
+    "start_ms": 91.8,
+    "start": {
+      "0": 0.0
+    },
+    "gpu": {
+      "3d": 3.26,
+      "videodecode": 8.077,
+      "copy": 0.009
+    },
+    "seconds": 4,
+    "cpu_pct_1core": [
+      3.9,
+      2.3
+    ],
+    "rss_mib": [
+      247.0,
+      198.6
+    ],
+    "max_tick_ms": 18.18,
+    "end": {
+      "0": 0.0
+    },
+    "speed": {
+      "0": 80.0
+    },
+    "pause": {
+      "0": 0.0
+    },
+    "seek_ms": 41.73,
+    "seek": {
+      "0": 0.0
+    },
+    "ipc_ms": {
+      "0": {
+        "initialize": [
+          582.31
+        ],
+        "load": [
+          1043.48
+        ],
+        "seek": [
+          21.12,
+          84.42,
+          14.22
+        ],
+        "play": [
+          41.75
+        ]
+      }
+    },
+    "before_resume_optimization": false
+  },
+  {
+    "case": "B",
+    "size": "1920x1080",
+    "setup_ms": 2388.78,
+    "start_ms": 176.43,
+    "start": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "gpu": {
+      "3d": 3.62,
+      "videodecode": 11.916,
+      "copy": 0.009
+    },
+    "seconds": 180,
+    "cpu_pct_1core": [
+      6.3,
+      5.6,
+      5.2
+    ],
+    "rss_mib": [
+      390.4,
+      345.7,
+      347.8
+    ],
+    "max_tick_ms": 87.6,
+    "end": {
+      "0": 40.0,
+      "1": 40.0
+    },
+    "speed": {
+      "0": 80.0,
+      "1": 80.0
+    },
+    "pause": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "seek_ms": 41.18,
+    "seek": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "ipc_ms": {
+      "0": {
+        "initialize": [
+          912.61
+        ],
+        "load": [
+          1346.04
+        ],
+        "seek": [
+          14.52,
+          32.04,
+          15.34
+        ],
+        "play": [
+          6.23
+        ]
+      },
+      "1": {
+        "initialize": [
+          992.0
+        ],
+        "load": [
+          1331.45
+        ],
+        "seek": [
+          12.93,
+          32.42,
+          15.01
+        ],
+        "play": [
+          5.33
+        ]
+      }
+    },
+    "before_resume_optimization": false
+  },
+  {
+    "case": "0",
+    "size": "3840x2160",
+    "setup_ms": 0.02,
+    "start_ms": 59.77,
+    "start": {},
+    "gpu": {
+      "3d": 8.76,
+      "videodecode": 13.3,
+      "copy": 0.002
+    },
+    "seconds": 4,
+    "cpu_pct_1core": [
+      3.9
+    ],
+    "rss_mib": [
+      297.2
+    ],
+    "max_tick_ms": 18.52,
+    "end": {},
+    "speed": {},
+    "pause": {},
+    "seek_ms": 22.68,
+    "seek": {},
+    "ipc_ms": {},
+    "before_resume_optimization": false
+  },
+  {
+    "case": "A",
+    "size": "3840x2160",
+    "setup_ms": 1351.73,
+    "start_ms": 61.15,
+    "start": {
+      "0": 0.0
+    },
+    "gpu": {
+      "3d": 10.659,
+      "videodecode": 26.82,
+      "copy": 0.007
+    },
+    "seconds": 4,
+    "cpu_pct_1core": [
+      6.2,
+      3.5
+    ],
+    "rss_mib": [
+      298.1,
+      246.2
+    ],
+    "max_tick_ms": 17.75,
+    "end": {
+      "0": 0.0
+    },
+    "speed": {
+      "0": 80.0
+    },
+    "pause": {
+      "0": 0.0
+    },
+    "seek_ms": 49.5,
+    "seek": {
+      "0": 0.0
+    },
+    "ipc_ms": {
+      "0": {
+        "initialize": [
+          435.77
+        ],
+        "load": [
+          830.35
+        ],
+        "seek": [
+          28.72,
+          70.57,
+          20.84
+        ],
+        "play": [
+          1.48
+        ]
+      }
+    },
+    "before_resume_optimization": false
+  },
+  {
+    "case": "B",
+    "size": "3840x2160",
+    "setup_ms": 2183.52,
+    "start_ms": 125.73,
+    "start": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "gpu": {
+      "3d": 8.394,
+      "videodecode": 32.104,
+      "copy": 0.012
+    },
+    "seconds": 30,
+    "cpu_pct_1core": [
+      4.8,
+      5.1,
+      4.4
+    ],
+    "rss_mib": [
+      330.0,
+      283.4,
+      280.4
+    ],
+    "max_tick_ms": 25.39,
+    "end": {
+      "0": 40.0,
+      "1": 40.0
+    },
+    "speed": {
+      "0": 80.0,
+      "1": 80.0
+    },
+    "pause": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "seek_ms": 52.53,
+    "seek": {
+      "0": 0.0,
+      "1": 0.0
+    },
+    "ipc_ms": {
+      "1": {
+        "initialize": [
+          697.68
+        ],
+        "load": [
+          1083.26
+        ],
+        "seek": [
+          31.52,
+          104.54,
+          25.7
+        ],
+        "play": [
+          1.04
+        ]
+      },
+      "0": {
+        "initialize": [
+          716.09
+        ],
+        "load": [
+          1387.64
+        ],
+        "seek": [
+          24.48,
+          131.52,
+          26.33
+        ],
+        "play": [
+          1.2
+        ]
+      }
+    },
+    "before_resume_optimization": false
+  }
+]
