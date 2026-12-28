@@ -47,7 +47,8 @@ Copy-Item -LiteralPath $noticesFile -Destination $distributionRoot -Force
 Copy-Item -LiteralPath $licenseDirectory -Destination $distributionRoot -Recurse -Force
 
 foreach ($relativePath in @("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES\GPL-3.0.txt",
-        "mkvtoolnix\mkvextract.exe", "mkvtoolnix\mkvpropedit.exe", "mkvtoolnix\doc\COPYING.txt")) {
+        "mkvtoolnix\mkvextract.exe", "mkvtoolnix\mkvpropedit.exe", "mkvtoolnix\mkvmerge.exe",
+        "mkvtoolnix\doc\COPYING.txt")) {
     $packagedPath = Join-Path $distributionRoot $relativePath
     if (-not (Test-Path -LiteralPath $packagedPath -PathType Leaf)) {
         throw "License material was not packaged: $packagedPath"

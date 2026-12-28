@@ -134,12 +134,14 @@ class Plan:
         return [t for t in self.tracks if t.selectable and t.kind == kind]
 
 
-def tail_end(container, stream, cancel):
+def tail_end(container, stream, cancel, start=0):
     from mediacraft.chapters.model import parse_time
 
     hint = container.duration * 1000
     try:
         hint = parse_time(stream.metadata.get("DURATION", ""), xml=True)
+        if stream.metadata.get("_STATISTICS_WRITING_APP", "").startswith("mkvmerge "):
+            hint += start
     except ValueError:
         if stream.duration:
             hint = round(((stream.start_time or 0) + stream.duration) * stream.time_base * NS)
@@ -172,6 +174,8 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
     preroll = 2.
     seen = set()
     with load_av().open(str(path)) as container:
+        matroska = "matroska" in container.format.name
+        measure_audio = preview or (matroska and any(t.selectable and t.kind == "video" for t in tracks))
         for t in tracks:
             if not t.selectable:
                 continue
@@ -180,12 +184,13 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
             seen.add(t.index)
             stream = container.streams[t.index]
             codec = stream.codec_context
-            if stream.type != t.kind or codec is None or codec.codec.name != t.codec:
+            if (stream.type != t.kind or codec is None
+                    or t.codec not in (codec.codec.name, codec.codec.canonical_name)):
                 raise ValueError("コーデックの対応を確認できません。")
             if t.kind == "audio":
-                # Late tracks can inherit the container start during probing.
-                # Verify preview timing from the media, even when the hint is 0.
-                if preview:
+                # Matroska late tracks can inherit the container start. Decode
+                # only up to the first usable sample for codecs with priming.
+                if measure_audio:
                     audio_streams[t.index] = stream
                 elif stream.start_time is not None:
                     starts[t.index] = round(stream.start_time * stream.time_base * NS)
@@ -211,13 +216,13 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                 if video_packets >= 512 and not pending and container.duration:
                     ends.clear()
                     for index, stream in videos.items():
-                        ends[index] = tail_end(container, stream, cancel)
+                        ends[index] = tail_end(container, stream, cancel, starts[index])
                         if cancel.is_set():
                             return
                     break
-                # The private preview was fully verified by the muxer. A valid
-                # offset can put its last track beyond the normal probe limit.
-                if video_packets >= 20000 and not preview:
+                # Only keep scanning past the usual window for unresolved
+                # Matroska tracks. The worker checks cancellation per packet.
+                if video_packets >= 20000 and not preview and not (pending and matroska):
                     raise ValueError("映像の開始時刻を確認できません。")
                 video_packets += 1
                 if pkt.pts is not None:
@@ -230,8 +235,8 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                     if pkt.duration > 0:
                         end = round((pkt.pts + pkt.duration) * pkt.time_base * NS)
                         ends[i] = max(ends.get(i, end), end)
-            if preview and pending:
-                raise ValueError("プレビューの開始時刻を確認できないトラックがあります。")
+            if pending:
+                raise ValueError("開始時刻を確認できないトラックがあります。")
         tracks = tuple(replace(t, start=starts.get(t.index, 0), end=ends.get(t.index, 0))
                        if t.selectable else t for t in tracks)
     plan = Plan(tracks, origin, None, None, None)
@@ -240,8 +245,10 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
     reference = next((v for v in video if v.default), video[0] if video else None)
     if reference and (reference.end <= reference.start or reference.start < origin):
         raise ValueError("基準映像の範囲を確認できません。")
-    return replace(plan, reference=reference, display=reference, preroll=min(10., preroll),
-                   audio=next((a for a in audio if a.selected), audio[0] if audio else None))
+    selected = next((a for a in audio if a.selected), audio[0] if audio else None)
+    if matroska:
+        selected = next((a for a in audio if a.default), selected)
+    return replace(plan, reference=reference, display=reference, preroll=min(10., preroll), audio=selected)
 
 
 def canvas_aspect(ref, track):

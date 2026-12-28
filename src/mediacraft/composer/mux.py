@@ -1,17 +1,21 @@
-"""Private preview generation. Never pass a user-chosen destination to mkvmerge."""
+"""Verified previews and exports. Only private paths are passed to mkvmerge."""
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
+from struct import Struct
 import subprocess
 import tempfile
 from threading import Event
+from time import monotonic
 
 from mediacraft.chapters import service, xml_format
 from mediacraft.chapters.model import Chapter, ChapterModel, MS, SECOND, new_uid
 from mediacraft.composer.model import Source, Track
+from mediacraft.composer.export import ExportResult, identity
 from mediacraft.media.av_loader import load_av, uses_sample_timing
 from mediacraft.media.avi_info import is_amv4
 
@@ -83,7 +87,36 @@ def read_chapters(path, exe, cancel, raw):
     return tuple(items)
 
 
-def scan(path, exe, cancel):
+class PacketTimes:
+    """Spool timestamps on the target volume, with bounded memory per track."""
+    pair = Struct("<qq")
+    missing = -(1 << 63)
+
+    def __init__(self, folder, stack, clip, shift):
+        self.file = stack.enter_context(tempfile.TemporaryFile(dir=folder))
+        self.delta = shift + clip.offset - clip.track.start
+        self.name = clip.name
+        self.count = 0
+
+    def record(self, pts, dts):
+        self.file.write(self.pair.pack(pts, dts))
+
+    def compare(self, pts, dts):
+        row = self.file.read(self.pair.size)
+        if len(row) != self.pair.size:
+            raise ValueError(f"{self.name} の出力パケットが多すぎます。")
+        before = self.pair.unpack(row)
+        self.count += 1
+        for label, src, dest in zip(("PTS", "DTS"), before, (pts, dts)):
+            # Matroska may omit DTS for initial reordered frames.
+            if self.missing in (src, dest):
+                continue
+            if abs(dest - src - self.delta) > 2 * MS:
+                raise ValueError(f"{self.name} の {self.count} 番目の{label}が一致しません。"
+                                 f"差 {(dest-src-self.delta)/MS:+.3f} ms")
+
+
+def scan(path, exe, cancel, *, timing=None):
     info = json.loads(run([exe, "-J", path], cancel))
     rows = [r for r in info["tracks"] if r["type"] in ("audio", "video")]
     if any("AMV4" in r.get("codec", "").upper() for r in rows):
@@ -103,6 +136,7 @@ def scan(path, exe, cancel):
         if any(s.codec_context is None for s in streams):
             raise ValueError("デコーダーを確認できないトラックがあります。")
         stats = {s.index: [None, None, 0, hashlib.sha256()] for s in streams}
+        callbacks = {s.index: fn for s, fn in zip(streams, timing or ()) if fn}
         # Container packet durations can include encoder delay or omit final
         # padding. For these codecs use the actual decoded sample boundaries.
         samples = {s.index: [None, None] for s in streams if uses_sample_timing(s)}
@@ -123,6 +157,9 @@ def scan(path, exe, cancel):
                 raise ValueError("破損またはPTS未確定のパケットがあります。")
             entry = stats[packet.stream.index]
             start = round(packet.pts * packet.time_base * SECOND)
+            if callback := callbacks.get(packet.stream.index):
+                callback(start, PacketTimes.missing if packet.dts is None else
+                         round(packet.dts * packet.time_base * SECOND))
             end = round((packet.pts + (packet.duration or 0)) * packet.time_base * SECOND)
             entry[0] = min(entry[0], start) if entry[0] is not None else start
             entry[1] = max(entry[1], end) if entry[1] is not None else end
@@ -224,7 +261,12 @@ class Preview:
         self.temp.cleanup()
 
 
-def verify(project, output):
+def language_key(tag, aliases):
+    primary, _, suffix = tag.lower().partition("-")
+    return aliases.get(primary, primary), suffix
+
+
+def verify(project, output, aliases=None):
     if len(project.active) != len(output) or len({t.uid for t in output if t.uid}) != len(output):
         raise ValueError("出力トラック数またはUIDが不正です。")
     mapping = []
@@ -232,6 +274,7 @@ def verify(project, output):
         t = c.track
         expected = c.offset + project.shift
         if (actual.kind != t.kind or actual.codec != t.codec or actual.title != c.name
+                or language_key(actual.language, aliases or {}) != language_key(c.language, aliases or {})
                 or actual.default != (c.clip_id in (project.main, project.default_audio))
                 or actual.signature != t.signature
                 or (actual.packets != t.packets and not t.codec.startswith("pcm_"))):
@@ -245,47 +288,127 @@ def verify(project, output):
     return mapping
 
 
-def generate(project, directory="", cancel=None, progress=lambda value: None):
-    cancel = cancel or Event()
+def validate(project):
     if not project.main:
-        raise ValueError("プレビューには基準映像が必要です。")
+        raise ValueError("基準映像が必要です。")
+    for kind, key in (("video", project.main), ("audio", project.default_audio)):
+        choices = [c.clip_id for c in project.active if c.track.kind == kind]
+        if (choices and key not in choices) or (not choices and key):
+            raise ValueError("基準映像と既定音声の指定を確認してください。")
+    if project.clip(project.main).offset:
+        raise ValueError("基準映像の開始時刻は0秒にしてください。")
     if project.outside:
         raise ValueError("基準映像の範囲外にあるチャプターを調整してください。")
     ChapterModel.validate(project.chapters, project.duration)
+
+
+def language_aliases(project, exe, cancel):
+    # mkvmerge normalizes ISO 639-2 codes (e.g. jpn -> ja) in LanguageIETF.
+    if not any(len(c.language.split("-")[0]) == 3 and c.language != "und" for c in project.active):
+        return {}
+    aliases = {}
+    for line in run([exe, "--ui-language", "en", "--list-languages"], cancel).splitlines():
+        fields = [v.strip() for v in line.split("|")]
+        if len(fields) == 4 and len(fields[-1]) == 2:
+            for code in fields[1:3]:
+                if code:
+                    aliases[code] = fields[-1]
+    return aliases
+
+
+def generate(project, directory="", cancel=None, progress=lambda value: None, *,
+             destination=None, overwrite=False):
+    """Create a private preview or atomically publish a fully checked MKV."""
+    cancel = cancel or Event()
+    check(cancel)
+    validate(project)
     exe = tools(directory)
-    temp = tempfile.TemporaryDirectory(prefix="MediaCraft-Composer-")
+    if destination:
+        destination.check(project, overwrite)
+    temp = tempfile.TemporaryDirectory(prefix="MediaCraft-Composer-",
+                                       dir=destination.path.parent if destination else None,
+                                       ignore_cleanup_errors=bool(destination))
     folder = Path(temp.name)
+    keep = False
     try:
-        sources = [s for s in project.sources if any(c.source_id == s.source_id for c in project.active)]
-        size = sum(s.size for s in sources)
-        if shutil.disk_usage(folder).free < size * 1.05 + 16 * 1024**2:
-            raise ValueError("一時フォルダーの空き容量が不足しています。")
-        for s in sources:
-            s.check()
-            if digest(s.path, cancel) != s.digest:
-                raise ValueError(f"素材の内容が変わりました。{s.path.name}")
-            # Project metadata is not trusted as a mux instruction.
-            if scan(s.path, exe, cancel)[0] != s.tracks:
-                raise ValueError(f"素材のトラック情報が一致しません。{s.path.name}")
-        progress(20)
-        dest = folder / "preview.mkv"
-        options = folder / "args.json"
-        options.write_text(json.dumps(arguments(project, folder), ensure_ascii=False), encoding="utf8")
-        def report():
-            if dest.exists():
-                progress(min(89, 20 + int(70 * dest.stat().st_size / size)))
-        run([exe, "@" + str(options)], cancel, report)
-        progress(90)
-        tracks, raw, info = scan(dest, exe, cancel)
-        mapping = verify(project, tracks)
-        expected = tuple(replace(ch, start_ns=ch.start_ns + project.shift) for ch in project.chapters)
-        if read_chapters(dest, exe, cancel, raw) != expected:
-            raise ValueError("チャプターの時刻または名前が一致しません。")
-        for s in sources:
-            s.check()
-        check(cancel)
+        with ExitStack() as stack:
+            mapping, before, elapsed, count = _generate(
+                project, folder, exe, cancel, progress, stack, bool(destination))
+        if destination:
+            # All verification streams have closed. No fallible verification
+            # work may remain once the previous file is replaced.
+            dest = folder / "preview.mkv"
+            result = ExportResult(destination.path, mapping, before[2], elapsed, count)
+            if identity(dest) != before:
+                raise ValueError("検証中に一時ファイルが変更されました。")
+            destination.check(project, overwrite)
+            check(cancel)
+            destination.publish(dest)
+            return result
         progress(100)
+        keep = True
         return Preview(temp, mapping)
-    except BaseException:
-        temp.cleanup()
-        raise
+    finally:
+        if not keep:
+            temp.cleanup()
+
+
+def _generate(project, folder, exe, cancel, progress, stack, exporting):
+    clips = project.active
+    sources = [s for s in project.sources if any(c.source_id == s.source_id for c in clips)]
+    size = sum(s.size for s in sources)
+    extra = sum(c.track.packets * PacketTimes.pair.size for c in clips) if exporting else 0
+    if shutil.disk_usage(folder).free < size * 1.05 + extra + 16 * 1024**2:
+        raise ValueError("一時フォルダーの空き容量が不足しています。")
+    aliases = language_aliases(project, exe, cancel)
+    shift = project.shift
+    times = {}
+    original = {}
+    for i, s in enumerate(sources):
+        s.check()
+        original[s.source_id] = identity(s.path)
+        if digest(s.path, cancel) != s.digest:
+            raise ValueError(f"素材の内容が変わりました。{s.path.name}")
+        callbacks = {}
+        for c in clips:
+            if exporting and c.source_id == s.source_id and not c.track.codec.startswith("pcm_"):
+                clock = PacketTimes(folder, stack, c, shift)
+                times[c.clip_id] = clock
+                callbacks[c.track.mux_id] = clock.record
+        # Never trust track IDs or metadata supplied by a project file alone.
+        if scan(s.path, exe, cancel, timing=[callbacks.get(t.mux_id) for t in s.tracks])[0] != s.tracks:
+            raise ValueError(f"素材のトラック情報が一致しません。{s.path.name}")
+        progress(int(20 * (i+1) / len(sources)))
+
+    dest = folder / "preview.mkv"
+    options = folder / "args.json"
+    options.write_text(json.dumps(arguments(project, folder), ensure_ascii=False), encoding="utf8")
+
+    def report():
+        for s in sources:
+            s.check()
+        if dest.exists():
+            progress(min(79, 20 + int(60 * dest.stat().st_size / size)))
+
+    run([exe, "@" + str(options)], cancel, report)
+    progress(80)
+    started = monotonic()
+    before = identity(dest)
+    for clock in times.values():
+        clock.file.seek(0)
+    tracks, raw, _ = scan(dest, exe, cancel, timing=[
+        times[c.clip_id].compare if c.clip_id in times else None for c in clips])
+    mapping = verify(project, tracks, aliases)
+    expected = tuple(replace(ch, start_ns=ch.start_ns + shift) for ch in project.chapters)
+    if read_chapters(dest, exe, cancel, raw) != expected:
+        raise ValueError("チャプターの時刻または名前が一致しません。")
+    progress(95)
+    for s in sources:
+        if exporting and digest(s.path, cancel) != s.digest:
+            raise ValueError(f"出力中に素材が変わりました。{s.path.name}")
+    for s in sources:
+        s.check()
+        if identity(s.path) != original[s.source_id]:
+            raise ValueError(f"素材が置き換えられました。{s.path.name}")
+    check(cancel)
+    return mapping, before, monotonic() - started, sum(t.count for t in times.values())

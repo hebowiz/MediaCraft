@@ -1,10 +1,11 @@
 """Standalone editor entry point. The normal player owns no preview widgets."""
+import json
 import os
 from queue import SimpleQueue
 import sys
 from threading import Thread
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtWidgets import QApplication
 
 from mediacraft.app.application import create_application
@@ -12,14 +13,28 @@ from mediacraft.app.logging_config import configure_logging, install_exception_h
 from mediacraft.composer.window import Composer
 
 
-def listen(commands):
+def listen(commands, fd):
     buffer = b""
-    while block := os.read(0, 4096):
+    while block := os.read(fd, 4096):
         buffer += block
         while b"\n" in buffer:
             command, buffer = buffer.split(b"\n", 1)
             commands.put(command.strip())
     commands.put(b"close")
+
+
+def pipes():
+    if sys.stdin is not None and sys.stdout is not None:
+        return sys.stdin.fileno(), sys.stdout
+    # A windowed PyInstaller entry point can lack Python's standard streams.
+    # QProcess still supplies the two inherited Windows pipe handles.
+    import ctypes
+    import msvcrt
+    handle = ctypes.windll.kernel32.GetStdHandle
+    handle.restype = ctypes.c_void_p
+    source = msvcrt.open_osfhandle(handle(-10), os.O_RDONLY | os.O_BINARY)
+    sink = msvcrt.open_osfhandle(handle(-11), os.O_WRONLY | os.O_BINARY)
+    return source, os.fdopen(sink, "w", encoding="ascii")
 
 
 def main():
@@ -31,8 +46,10 @@ def main():
     editor = Composer(sys.argv[2] if managed and len(sys.argv) > 2 else "")
     editor.show()
     if managed:
+        source, sink = pipes()
+        editor.open_output.connect(lambda path: print("open", json.dumps(path), file=sink, flush=True))
         commands = SimpleQueue()
-        Thread(target=listen, args=(commands,), daemon=True).start()
+        Thread(target=listen, args=(commands, source), daemon=True).start()
 
         def poll():
             while not commands.empty():
@@ -45,14 +62,16 @@ def main():
                 target.activateWindow()
                 if command == b"close":
                     if modal or not editor.close():
-                        if sys.stdout:
-                            print("cancel", flush=True)
+                        print("cancel", file=sink, flush=True)
                     return
 
         timer = QTimer(editor, interval=100)
         timer.timeout.connect(poll)
         timer.start()
-        print("ready", flush=True)
+        print("ready", file=sink, flush=True)
+    else:
+        editor.open_output.connect(lambda path: QProcess.startDetached(
+            sys.executable, ["-m", "mediacraft", path]))
     return app.exec()
 
 

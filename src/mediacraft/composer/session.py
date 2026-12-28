@@ -1,4 +1,5 @@
 """Run the editor and its one embedded player in an isolated process."""
+import json
 from pathlib import Path
 import sys
 from threading import Event
@@ -49,8 +50,9 @@ class ComposerProcess(QProcess):
     def activate(self):
         if self.state() == QProcess.ProcessState.NotRunning:
             self.ready = False
-            self.start(sys.executable, ["-P", "-m", "mediacraft.composer", "--managed",
-                                        self.player._settings.mkvtoolnix_directory()])
+            args = (["--mediacraft-composer"] if getattr(sys, "frozen", False)
+                    else ["-P", "-m", "mediacraft.composer"])
+            self.start(sys.executable, [*args, "--managed", self.player._settings.mkvtoolnix_directory()])
         else:
             self.write(b"raise\n")
 
@@ -69,6 +71,20 @@ class ComposerProcess(QProcess):
                 self.closing = False
             elif msg == b"ready":
                 self.ready = True
+            elif msg.startswith(b"open ") and not self.closing:
+                try:
+                    path = Path(json.loads(msg[5:]))
+                    if not path.is_absolute() or path.suffix.lower() != ".mkv" or not path.is_file():
+                        raise ValueError
+                except (ValueError, TypeError, OSError):
+                    self.player.statusBar().showMessage("出力ファイルを開けません。", 8000)
+                    continue
+                if self.player.isMinimized():
+                    self.player.showNormal()
+                self.player.raise_()
+                self.player.activateWindow()
+                # Includes the normal unsaved chapter prompt.
+                self.player._load_file(str(path))
 
     def failed(self, error):
         self.closing = False

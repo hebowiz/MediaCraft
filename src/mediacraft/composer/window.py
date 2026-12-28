@@ -2,8 +2,8 @@
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Slot
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from mediacraft.chapters.model import SECOND, MS
 from mediacraft.composer import mux, project
+from mediacraft.composer.export import Destination, ExportResult
 from mediacraft.composer.model import Project
 from mediacraft.composer.preview import PreviewPane
 from mediacraft.composer.session import Jobs
@@ -45,6 +46,8 @@ def panel():
 
 
 class Composer(QMainWindow):
+    open_output = Signal(str)
+
     def __init__(self, directory=""):
         super().__init__()
         self.directory = directory
@@ -83,16 +86,19 @@ class Composer(QMainWindow):
             action = self.project_menu.addAction(name + "\t" + key)
             self.shortcuts[QKeySequence(key)] = action
             action.triggered.connect(fn)
+        self.project_menu.addSeparator()
+        self.project_menu.addAction("MKV出力…", self.export)
         self.summary = QLabel()
         self.summary.setObjectName("heading")
         self.refresh_button = button("プレビュー更新", self.refresh)
         self.refresh_button.setObjectName("primary")
+        self.export_button = button("MKV出力…", self.export)
         self.undo_button = button("元に戻す", self.revert)
         self.toolbar, tools = panel()
         layout.addWidget(self.toolbar)
         line(tools, button("＋ 素材を追加", self.browse), button("再リンク…", self.relink),
              button("素材を削除", lambda: self.remove(True)), button("保存", self.save),
-             self.undo_button, None, self.summary, self.refresh_button)
+             self.undo_button, None, self.summary, self.refresh_button, self.export_button)
         vertical = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(vertical, 1)
         upper = QSplitter()
@@ -224,7 +230,8 @@ class Composer(QMainWindow):
             return
         self.notice(text)
         self.callback = callback
-        self.progress.setRange(0, 100 if callback == self.launch else 0)
+        self.progress.setRange(0, 100 if callback in (self.launch, self.export_done) else 0)
+        self.progress.setValue(0)
         self.progress.setValue(0)
         self.jobs.start(fn)
         self.controls()
@@ -233,7 +240,10 @@ class Composer(QMainWindow):
     def completed(self, result):
         self.jobs.busy = False
         self.controls()
-        if self.jobs.cancel.is_set() or isinstance(result, mux.Cancelled):
+        # A late click cannot undo an already published MKV.
+        if isinstance(result, ExportResult):
+            self.export_done(result)
+        elif self.jobs.cancel.is_set() or isinstance(result, mux.Cancelled):
             if isinstance(result, mux.Preview):
                 result.cleanup()
             self.notice("中止しました。")
@@ -566,6 +576,75 @@ class Composer(QMainWindow):
         self.title()
         self.notice(f"保存しました。{path}")
         return True
+
+    def export(self):
+        if self.jobs.busy or self.preview.locked:
+            return
+        self.commit_input()
+        p = self.project
+        try:
+            mux.validate(p)
+            suggested = self.path.with_suffix(".mkv") if self.path else Path("出力.mkv")
+            name, _ = QFileDialog.getSaveFileName(
+                self, "MKV出力", str(suggested), "Matroska (*.mkv)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            if not name:
+                return
+            path = Path(name)
+            target = Destination.inspect(p, path if path.suffix else path.with_suffix(".mkv"))
+            if self.preview.cache and target.path.is_relative_to(self.preview.cache.folder):
+                raise ValueError("プレビュー用の一時フォルダーには保存できません。")
+        except (ValueError, OSError) as exc:
+            self.error(exc)
+            return
+        videos = [c for c in p.active if c.track.kind == "video"]
+        sounds = [c for c in p.active if c.track.kind == "audio"]
+        def label(clips, key):
+            if not key:
+                return "なし"
+            clip = p.clip(key)
+            return f"CH {clips.index(clip)+1}　{clip.name}"
+        end = max(c.end for c in p.active)
+        summary = (f"{target.path}\n\n映像 {len(videos)} CH　音声 {len(sounds)} CH\n"
+                   f"基準映像　{label(videos, p.main)}\n既定音声　{label(sounds, p.default_audio)}\n"
+                   f"基準映像の長さ　{clock(p.duration)}\n"
+                   f"全CHの範囲（基準映像から）　{clock(-p.shift)} ～ {clock(end)}\n"
+                   f"MKV全体の長さ　{clock(end+p.shift)}\n\n"
+                   "採用した全CHを個別に保存します。PiPと音声ミキサーの設定は含みません。")
+        confirm = QMessageBox(self)
+        confirm.setWindowTitle("MKV出力の確認")
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setText(summary)
+        if target.previous:
+            confirm.setIcon(QMessageBox.Icon.Warning)
+            confirm.setInformativeText("同名のファイルがあります。検証後に上書きしますか？")
+        accept = confirm.addButton("上書きして出力" if target.previous else "出力",
+                                   QMessageBox.ButtonRole.AcceptRole)
+        confirm.setDefaultButton(confirm.addButton(QMessageBox.StandardButton.Cancel))
+        confirm.exec()
+        if confirm.clickedButton() != accept:
+            return
+        directory = self.directory
+        self.start("MKV出力中…　素材の照合 → 多重化 → 出力の検証",
+                   lambda cancel: mux.generate(p, directory, cancel, self.jobs.progress.emit,
+                                               destination=target, overwrite=bool(target.previous)),
+                   self.export_done)
+
+    def export_done(self, result):
+        self.notice(f"MKV出力が完了しました。{result.path}")
+        box = QMessageBox(self)
+        box.setWindowTitle("MKV出力完了")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"{result.path}\n\n{len(result.mapping)} CH　{result.size:,} バイト　検証済み")
+        folder = box.addButton("出力フォルダーを開く", QMessageBox.ButtonRole.ActionRole)
+        play = box.addButton("通常プレイヤーで開く", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() == folder:
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.path.parent))):
+                self.notice("出力フォルダーを開けませんでした。")
+        elif box.clickedButton() == play:
+            self.open_output.emit(str(result.path))
 
     def refresh(self):
         if self.jobs.busy:

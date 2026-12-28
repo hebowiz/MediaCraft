@@ -9,6 +9,7 @@ import av
 
 from mediacraft.chapters import service
 from mediacraft.chapters.model import Chapter, SECOND
+from mediacraft.composer import mux
 
 
 def create_video(path: Path) -> None:
@@ -38,7 +39,7 @@ def check() -> None:
         create_video(movie)
         # Reproduce PyInstaller's executable location with no user override.
         with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(app)):
-            if service.detect("") != expected:
+            if service.detect("") != expected or mux.tools("") != folder / "mkvmerge.exe":
                 raise RuntimeError("The application did not select its bundled tools")
             snapshot = service.inspect(movie, "", (), 2 * SECOND)
         for items in [(Chapter(123, SECOND, "日本語 & Test"),), ()]:

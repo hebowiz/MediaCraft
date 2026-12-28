@@ -31,7 +31,8 @@ class Adapter(QObject):
         tracks = {}
         for row in rows:
             t = by_index[row["index"]]
-            if ((t.kind, t.codec, t.title) != (row["kind"], row["codec"], row["name"])
+            codec = "mp3" if row["codec"] == "mp3float" else row["codec"]
+            if ((t.kind, t.title) != (row["kind"], row["name"]) or t.codec not in (row["codec"], codec)
                     or abs(t.start - int(row["startNs"])) > 2_000_000):
                 raise ValueError("出力UIDと再生トラックの対応を確認できません。")
             tracks[row["clipId"]] = replace(t, end=int(row["endNs"]))

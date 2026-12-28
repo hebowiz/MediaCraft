@@ -6,6 +6,10 @@ import pytest
 from scripts import setup_mkvtoolnix as setup
 
 
+def test_export_tool_is_packaged():
+    assert "mkvmerge.exe" in setup.TOOLS and "mkvmerge.exe" in setup.FILES
+
+
 def test_download_and_recheck_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "CACHE", tmp_path)
     data = b"mock source"

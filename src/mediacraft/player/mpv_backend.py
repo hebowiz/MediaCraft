@@ -100,7 +100,19 @@ class MpvBackend(PlayerBackend):
         p = self._require_player()
         rows = p.track_list or ()
         if not any(sum(r["type"] == kind for r in rows) > 1 for kind in ("audio", "video")):
-            return None
+            # A single video can still have leading/trailing audio. Only
+            # probe if mkvmerge's per-video duration indicates a shorter span.
+            from mediacraft.chapters.model import parse_time, SECOND
+            video = next((r for r in rows if r["type"] == "video"), {})
+            tags = video.get("metadata") or {}
+            if not tags.get("_STATISTICS_WRITING_APP", "").startswith("mkvmerge "):
+                return None
+            try:
+                length = parse_time(tags.get("DURATION", ""), xml=True) / SECOND
+            except ValueError:
+                return None
+            if length + .002 >= (p.duration or 0):
+                return None
         return rows, round(p.demuxer_start_time * 1_000_000_000)
 
     def video_margins(self):

@@ -74,8 +74,12 @@ class ChannelController(QObject):
                 return
             from mediacraft.player.channels import identify, probe
             tracks = identify(info[0])
-            if not self.window.preview and not any(sum(t.selectable and t.kind == kind for t in tracks) > 1
-                       for kind in ("audio", "video")):
+            # channel_info also requests a reference check for a lone video
+            # shorter than its MKV. Exclude apparent duplicates from cover art.
+            media = [t for t in tracks if t.kind in ("audio", "video")]
+            if (not self.window.preview and any(not t.selectable for t in media)
+                    and not any(sum(t.selectable and t.kind == k for t in media) > 1
+                                for k in ("audio", "video"))):
                 self.pending = False
                 return
             path, cancel = self.player.current_file, self.cancel

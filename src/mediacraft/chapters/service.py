@@ -193,6 +193,20 @@ def extract(path: Path, tools: Tools, length: int) -> bytes:
         return chapters.read_bytes() if chapters.exists() else b""
 
 
+def _verify_timeline(path: Path, duration: int):
+    # In low-fps MKVs FFmpeg's default analysis window can end before
+    # it reports an origin. Never infer zero or retry a known nonzero origin.
+    for options in (None, {"analyzeduration": "30000000"}):
+        with load_av().open(str(path), options=options) as container:
+            if not container.duration or abs(container.duration * 1000 - duration) > SECOND // 10:
+                break
+            if container.start_time == 0:
+                return
+            if container.start_time is not None:
+                break
+    raise ValueError("MKVの時刻原点または総時間を確認できません。")
+
+
 def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int) -> Snapshot:
     tools = detect(directory)
     before = identity(path)
@@ -201,10 +215,7 @@ def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int) 
     ChapterModel.validate(items, duration)
     if len(items) != len(starts) or any(abs(a.start_ns - b) > 1000 for a, b in zip(items, starts)):
         raise ValueError("mpvとMKVのチャプター数または時刻が一致しません。")
-    with load_av().open(str(path)) as container:
-        if (container.start_time != 0 or not container.duration
-                or abs(container.duration * 1000 - duration) > SECOND // 10):
-            raise ValueError("MKVの時刻原点または総時間を確認できません。")
+    _verify_timeline(path, duration)
     if identity(path) != before:
         raise ValueError("読み込み中にファイルが変化しました。")
     return Snapshot(path, before, xml, items, duration, tools)

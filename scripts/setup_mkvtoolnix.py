@@ -1,4 +1,4 @@
-"""Stage chapter tools and, for source development, the Composer muxer."""
+"""Stage chapter tools and the Composer muxer for development and distribution."""
 
 import argparse
 import hashlib
@@ -21,7 +21,7 @@ ARCHIVES = {
     SOURCE: (f"{BASE}/sources/{SOURCE}",
              "bcd99b49b0d18f0d7321fbbe36bbc7d2456dbfe707ba6ac3ce3f9e6bfcacaed6"),
 }
-TOOLS = ("mkvextract.exe", "mkvpropedit.exe")
+TOOLS = ("mkvextract.exe", "mkvpropedit.exe", "mkvmerge.exe")
 FILES = (*TOOLS, "data/portable-app", "doc/COPYING.txt", "doc/README.txt",
          "doc/licenses", "locale/ja/LC_MESSAGES/mkvtoolnix.mo")
 
@@ -50,15 +50,14 @@ def fetch(name: str) -> Path:
     return path
 
 
-def stage(destination: Path, *, composer=False) -> None:
+def stage(destination: Path) -> None:
     binary = fetch(BINARY)
     source = fetch(SOURCE)
     destination.mkdir(parents=True, exist_ok=True)
     tar = Path(os.environ["SystemRoot"]) / "System32" / "tar.exe"
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
-        extra = ("mkvmerge.exe",) if composer else ()
         subprocess.run([tar, "-xf", binary, "-C", temp,
-                        *(f"mkvtoolnix/{name}" for name in FILES + extra)], check=True)
+                        *(f"mkvtoolnix/{name}" for name in FILES)], check=True)
         folder = Path(temp) / "mkvtoolnix"
         # The portable 7z omits fmt's license. Take it from the matching source.
         fmt = f"mkvtoolnix-{VERSION}/doc/licenses/fmt-BSD.rst"
@@ -71,7 +70,7 @@ def stage(destination: Path, *, composer=False) -> None:
             "".join(f"{url}\nSHA256 {digest}\n" for url, digest in ARCHIVES.values()),
             encoding="utf-8",
         )
-        for exe in TOOLS + extra:
+        for exe in TOOLS:
             result = subprocess.run([folder / exe, "--version"], check=True,
                                     capture_output=True, timeout=15)
             if not result.stdout.startswith(f"{Path(exe).stem} v{VERSION} ".encode()):
@@ -88,4 +87,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", action="store_true", help="Stage in the Windows distribution")
     args = parser.parse_args()
-    stage(ROOT / "dist" / "MediaCraft" if args.package else ROOT / "vendor", composer=not args.package)
+    stage(ROOT / "dist" / "MediaCraft" if args.package else ROOT / "vendor")

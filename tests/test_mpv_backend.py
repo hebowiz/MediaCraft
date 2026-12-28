@@ -12,6 +12,21 @@ class CommandRecorder:
         self.commands.append(args)
 
 
+def test_single_track_probe_only_for_shorter_mkvmerge_video():
+    backend = MpvBackend()
+    backend._player = p = CommandRecorder()
+    backend._loaded_id = backend._requested_id = 1
+    p.demuxer_start_time = 0
+    p.duration = 10
+    tags = {"DURATION":"00:00:08.000000000"}
+    p.track_list = [{"type":"video", "metadata":tags}, {"type":"audio"}]
+    assert backend.channel_info() is None
+    tags["_STATISTICS_WRITING_APP"] = "mkvmerge v99.0"
+    assert backend.channel_info() == (p.track_list, 0)
+    p.duration = 8
+    assert backend.channel_info() is None
+
+
 def test_screenshot_command_uses_extension_and_video_only_mode() -> None:
     backend = MpvBackend()
     player = CommandRecorder()

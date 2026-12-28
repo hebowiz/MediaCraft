@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,21 @@ from mediacraft.chapters.model import SECOND, Chapter
 from mediacraft.ui.main_window import MainWindow
 
 Button = QMessageBox.StandardButton
+
+
+@pytest.mark.parametrize("origins,seconds,allowed", [
+    ([0], 60, True), ([None, 0], 60, True), ([None, None], 60, False),
+    ([None, 1], 60, False), ([1], 60, False), ([0], 61, False),
+])
+def test_origin_requires_positive_confirmation(monkeypatch, origins, seconds, allowed):
+    calls = []
+    def probe(path, options):
+        calls.append(options)
+        return nullcontext(SimpleNamespace(start_time=origins[len(calls)-1], duration=seconds*10**6))
+    monkeypatch.setattr(service, "load_av", lambda: SimpleNamespace(open=probe))
+    with nullcontext() if allowed else pytest.raises(ValueError):
+        service._verify_timeline(Path("sample.mkv"), 60*SECOND)
+    assert calls == [None, {"analyzeduration": "30000000"}][:len(origins)]
 
 
 @pytest.fixture
