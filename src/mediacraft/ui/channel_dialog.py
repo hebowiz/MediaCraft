@@ -31,6 +31,9 @@ class ChannelDialog(QDialog):
         self.videos = controller.plan.choices("video")
         self.sounds = controller.plan.choices("audio")
         self.reference = self.combo(form, "基準映像", self.videos)
+        if controller.window.preview:
+            self.reference.setEnabled(False)
+            self.reference.setToolTip("基準映像はコンポーザーで指定してください。")
         self.display = self.combo(form, "表示映像", self.videos)
         self.audio = self.combo(form, "選択音声", self.sounds)
         if len(self.videos) > 1:

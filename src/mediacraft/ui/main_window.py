@@ -77,8 +77,10 @@ class MainWindow(QMainWindow):
         "すべてのファイル (*)"
     )
 
-    def __init__(self, backend: PlayerBackend | None = None) -> None:
+    def __init__(self, backend: PlayerBackend | None = None, *, preview=None) -> None:
         super().__init__()
+        self.preview = preview
+        self.composer = None
         self.setWindowTitle("MediaCraft")
         self.setAcceptDrops(True)
         self.resize(1100, 700)
@@ -182,6 +184,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._initialize_player)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.composer and not self.composer.close():
+            event.ignore()
+            return
         if not self.chapters.allow_change(self.close):
             event.ignore()
             if self.channels.busy:
@@ -256,6 +261,11 @@ class MainWindow(QMainWindow):
         super().dropEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if self.composer and isinstance(watched, QWidget) and watched.window() is self.composer:
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()
+                return True
+            return super().eventFilter(watched, event)
         pip = self.channels.pip
         if pip and (watched is self.video_widget or pip.handle) and pip.event(watched, event):
             return True
@@ -552,6 +562,14 @@ class MainWindow(QMainWindow):
         elif first_added >= 0:
             self.statusBar().showMessage(f"{len(files)}件をプレイリストへ追加しました。", 3000)
 
+    def open_composer(self):
+        if self.composer is None:
+            from mediacraft.composer.window import Composer
+            self.composer = Composer(self)
+        self.composer.showNormal()
+        self.composer.raise_()
+        self.composer.activateWindow()
+
     def _create_menu(self) -> None:
         file_menu = self.menuBar().addMenu("ファイル")
         open_action = QAction("ファイルを開く\tCtrl+O", self)
@@ -561,6 +579,11 @@ class MainWindow(QMainWindow):
         add_folder_action = QAction("フォルダを追加", self)
         add_folder_action.triggered.connect(self.add_folder)
         file_menu.addAction(add_folder_action)
+        if self.preview is None:
+            file_menu.addAction("メディアコンポーザー…", self.open_composer)
+        else:
+            open_action.setVisible(False)
+            add_folder_action.setVisible(False)
 
         file_menu.addSeparator()
         self.screenshot_action = QAction("スクリーンショットを保存\tCtrl+S", self)

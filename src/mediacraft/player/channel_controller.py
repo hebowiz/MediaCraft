@@ -73,13 +73,17 @@ class ChannelController(QObject):
                 return
             from mediacraft.player.channels import identify, probe
             tracks = identify(info[0])
-            if not any(sum(t.selectable and t.kind == kind for t in tracks) > 1
+            if not self.window.preview and not any(sum(t.selectable and t.kind == kind for t in tracks) > 1
                        for kind in ("audio", "video")):
                 self.pending = False
                 return
             path, cancel = self.player.current_file, self.cancel
             self.window.statusBar().showMessage("基準CHを確認中（時間は推定値）…")
-            self.worker(lambda: probe(path, tracks, info[1], cancel), self.probed)
+            adapter = self.window.preview
+            def analyze():
+                plan = probe(path, tracks, info[1], cancel)
+                return adapter.restore(plan) if adapter and plan else plan
+            self.worker(analyze, self.probed)
         except Exception as exc:
             self.finished(exc)
 
@@ -175,6 +179,8 @@ class ChannelController(QObject):
             self.request = None
             return
         self.plan = result
+        if self.window.preview:
+            self.window.preview.applied(result)
         self._set_interactive(result.inset is not None)
         self.action.setEnabled(True)
         if result.reference and (not old or old.reference != result.reference):

@@ -95,7 +95,9 @@ class ChapterController(QObject):
             self.pending = False
             self.model = ChapterModel(items)
             path = self.path
-            if path.suffix.lower() != ".mkv":
+            if self.window.preview:
+                self.render("読み取り専用：コンポーザーで編集してください。")
+            elif path.suffix.lower() != ".mkv":
                 self.render("読み取り専用" if items else "チャプターなし")
             elif (self.window.channels.failed or not self.backend.zero_origin() or duration <= 0
                   or (self.window.channels.plan and self.window.channels.plan.offset)):

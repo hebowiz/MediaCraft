@@ -20,6 +20,10 @@ the license texts.
 | MKVToolNix 99.0 x64 (mkvextract and mkvpropedit) | Standalone MKV chapter tools | GNU GPL v2 and included component licenses | `mkvtoolnix/doc/COPYING.txt`, `mkvtoolnix/doc/README.txt`, `mkvtoolnix/doc/licenses/` and <https://mkvtoolnix.download/sources/mkvtoolnix-99.0.tar.xz> |
 | PyInstaller 6.21.0 bootloader | Windows executable bootstrap | GPL-2.0-or-later with the PyInstaller bootloader exception | `LICENSES/PyInstaller.txt`; <https://github.com/pyinstaller/pyinstaller/tree/v6.21.0> |
 
+The Python development setup also stages mkvmerge 99.0 from the same verified
+MKVToolNix archive for temporary Composer previews. The same license and source
+references apply. The Phase 4 changes do not add it to the release package.
+
 MKVToolNix is copyright Moritz Bunkus and contributors. MediaCraft invokes the
 unmodified tools as separate programs. Their upstream README lists third-party
 components and credits. The Windows release includes the matching upstream source

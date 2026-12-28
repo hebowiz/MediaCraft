@@ -1,4 +1,4 @@
-"""Stage the two official Windows chapter tools and their matching source archive."""
+"""Stage chapter tools and, for source development, the Composer muxer."""
 
 import argparse
 import hashlib
@@ -50,14 +50,15 @@ def fetch(name: str) -> Path:
     return path
 
 
-def stage(destination: Path) -> None:
+def stage(destination: Path, *, composer=False) -> None:
     binary = fetch(BINARY)
     source = fetch(SOURCE)
     destination.mkdir(parents=True, exist_ok=True)
     tar = Path(os.environ["SystemRoot"]) / "System32" / "tar.exe"
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+        extra = ("mkvmerge.exe",) if composer else ()
         subprocess.run([tar, "-xf", binary, "-C", temp,
-                        *(f"mkvtoolnix/{name}" for name in FILES)], check=True)
+                        *(f"mkvtoolnix/{name}" for name in FILES + extra)], check=True)
         folder = Path(temp) / "mkvtoolnix"
         # The portable 7z omits fmt's license. Take it from the matching source.
         fmt = f"mkvtoolnix-{VERSION}/doc/licenses/fmt-BSD.rst"
@@ -70,7 +71,7 @@ def stage(destination: Path) -> None:
             "".join(f"{url}\nSHA256 {digest}\n" for url, digest in ARCHIVES.values()),
             encoding="utf-8",
         )
-        for exe in TOOLS:
+        for exe in TOOLS + extra:
             result = subprocess.run([folder / exe, "--version"], check=True,
                                     capture_output=True, timeout=15)
             if not result.stdout.startswith(f"{Path(exe).stem} v{VERSION} ".encode()):
@@ -87,4 +88,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", action="store_true", help="Stage in the Windows distribution")
     args = parser.parse_args()
-    stage(ROOT / "dist" / "MediaCraft" if args.package else ROOT / "vendor")
+    stage(ROOT / "dist" / "MediaCraft" if args.package else ROOT / "vendor", composer=not args.package)
