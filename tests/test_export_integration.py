@@ -177,3 +177,17 @@ def test_standalone_player(player, qtbot, tmp_path):
     wait(lambda: w._controller.current_file == next_path)
     wait(lambda: not ctrl.pending)
     assert not warnings
+
+def test_hevc_keyframes_preserved(tmp_path):
+    # Global HEVC headers without repeating VPS/SPS/PPS on each IDR.
+    path = tmp_path / "camera.mkv"
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
+        "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+        "repeat-headers=0:keyint=10:bframes=0:log-level=error", path)
+    p = Project().add(mux.inspect(path, TOOLS))
+    assert "dont_normalize_parameter_sets" in mux.arguments(p, tmp_path)
+    dest = tmp_path / "verified.mkv"
+    export(p, dest)
+    before, after = p.clips[0].track, mux.inspect(dest, TOOLS).tracks[0]
+    assert before.packets == after.packets == 50
+    assert before.signature == after.signature

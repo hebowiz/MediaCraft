@@ -255,3 +255,15 @@ def test_editor_project_shortcuts_and_drag(edit, tmp_path, qtbot, monkeypatch):
     reopened = Composer()
     qtbot.addWidget(reopened)
     assert reopened.size() == c.size()
+
+def test_verify_reports_individual_values_and_mapping(edit, caplog):
+    rows = [replace(c.track, start=c.offset, end=c.end, uid=i+1,
+                    default=c.clip_id in (edit.main, edit.default_audio)) for i,c in enumerate(edit.active)]
+    rows[0] = replace(rows[0], codec="hevc", packets=7, signature="bad", end=rows[0].end+5*MS)
+    with pytest.raises(ValueError, match="パケットSHA-256") as error:
+        mux.verify(edit, rows)
+    assert "期待 80、実測 7" in str(error.value) and "終了PTS" in str(error.value)
+    for field in ("種類", "Codec", "CH名称", "言語", "Default Flag", "開始PTS", "終了PTS",
+                  edit.main, edit.sources[0].source_id, "in(mux,index,uid)", "out(slot,mux,index,uid)"):
+        assert field in caplog.text
+    assert "dont_normalize_parameter_sets" not in mux.arguments(edit, edit.sources[0].path.parent)

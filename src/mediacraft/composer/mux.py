@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import shutil
@@ -219,6 +220,10 @@ def arguments(project, folder):
     order = {s.source_id: i for i, s in enumerate(sources)}
     args = ["--output", str(folder / "preview.mkv"), "--track-order",
             ",".join(f"{order[c.source_id]}:{c.track.mux_id}" for c in clips)]
+    # Preserve the original in-band VPS/SPS/PPS, including their absence.
+    # mkvmerge 99 otherwise prefixes HEVC keyframes and changes the payload.
+    if any(c.track.codec == "hevc" for c in clips):
+        args.extend(["--engage", "dont_normalize_parameter_sets"])
     if project.chapters:
         path = folder / "chapters.xml"
         items = tuple(replace(ch, start_ns=ch.start_ns + project.shift) for ch in project.chapters)
@@ -267,24 +272,53 @@ def language_key(tag, aliases):
 
 
 def verify(project, output, aliases=None):
-    if len(project.active) != len(output) or len({t.uid for t in output if t.uid}) != len(output):
-        raise ValueError("出力トラック数またはUIDが不正です。")
-    mapping = []
-    for c, actual in zip(project.active, output, strict=True):
+    logger = logging.getLogger(__name__)
+    if len(project.active) != len(output):
+        raise ValueError(f"出力トラック数が一致しません。期待 {len(project.active)}、実測 {len(output)}")
+    mapping, errors = [], []
+    seen = set()
+    for slot, (c, actual) in enumerate(zip(project.active, output, strict=True)):
         t = c.track
         expected = c.offset + project.shift
-        if (actual.kind != t.kind or actual.codec != t.codec or actual.title != c.name
-                or language_key(actual.language, aliases or {}) != language_key(c.language, aliases or {})
-                or actual.default != (c.clip_id in (project.main, project.default_audio))
-                or actual.signature != t.signature
-                or (actual.packets != t.packets and not t.codec.startswith("pcm_"))):
-            raise ValueError(f"{c.name} のトラック情報またはパケットが一致しません。形式を確認してください。")
-        if abs(actual.start - expected) > 2 * MS or abs(actual.end - expected - t.duration) > 4 * MS:
-            raise ValueError(f"{c.name} の時刻が一致しません。開始差 {(actual.start-expected)/MS:+.3f} ms、"
-                             f"終了差 {(actual.end-expected-t.duration)/MS:+.3f} ms。同期条件を確認してください。")
+        fields = [
+            ("種類", t.kind, actual.kind),
+            ("Codec", t.codec, actual.codec),
+            ("CH名称", c.name, actual.title),
+            ("言語", c.language, actual.language),
+            ("Default Flag", c.clip_id in (project.main, project.default_audio), actual.default),
+            ("パケットSHA-256", t.signature, actual.signature),
+            ("パケット数", t.packets, actual.packets),
+            ("開始PTS(ns)", expected, actual.start),
+            ("終了PTS(ns)", expected + t.duration, actual.end),
+        ]
+        differences = []
+        if not actual.uid or actual.uid in seen:
+            differences.append(f"TrackUID（正の一意な値が必要です。実測 {actual.uid}）")
+        seen.add(actual.uid)
+        for label, want, got in fields:
+            if label == "言語":
+                ok = language_key(got, aliases or {}) == language_key(want, aliases or {})
+            elif label == "パケット数" and t.codec.startswith("pcm_"):
+                continue  # PCM packet boundaries can change. The byte hash must still match.
+            elif label in ("開始PTS(ns)", "終了PTS(ns)"):
+                ok = abs(got - want) <= (2 if label.startswith("開始") else 4) * MS
+            else:
+                ok = want == got
+            if not ok:
+                differences.append(f"{label}（期待 {want!r}、実測 {got!r}）")
+        logger.log(logging.ERROR if differences else logging.DEBUG,
+                   "verify sourceId=%s clipId=%s in(mux,index,uid)=%s out(slot,mux,index,uid)=%s "
+                   "inputPTS(ns)=%s offset=%d shift=%d expected/actual=%r differences=%r",
+                   c.source_id, c.clip_id, (t.mux_id, t.index, t.uid),
+                   (slot, actual.mux_id, actual.index, actual.uid), (t.start, t.end), c.offset,
+                   project.shift, fields, differences)
+        if differences:
+            errors.append(f"{c.name} の検証で不一致。{'、'.join(differences)}")
         mapping.append(dict(clipId=c.clip_id, uid=str(actual.uid), index=actual.index,
                             kind=t.kind, codec=t.codec, name=c.name, startNs=str(actual.start),
                             endNs=str(actual.end)))
+    if errors:
+        raise ValueError("\n".join(errors))
     return mapping
 
 
