@@ -152,7 +152,7 @@ def _check_chapter_elements(stream, parent, end):
             stream.seek(size, os.SEEK_CUR)
 
 
-def _structure(path: Path, length: int) -> tuple[bool, bool]:
+def _structure(path: Path, length: int, cancel=None) -> tuple[bool, bool]:
     # Read only EBML element headers. Skip compressed clusters without decoding.
     with path.open("rb") as stream:
         kind, size = _element(stream)
@@ -163,6 +163,8 @@ def _structure(path: Path, length: int) -> tuple[bool, bool]:
             raise ValueError("MKVの記録範囲がファイルサイズと一致しません。")
         counts = {}
         while stream.tell() < length:
+            if cancel and cancel.is_set():
+                raise InterruptedError
             kind, size = _element(stream)
             if stream.tell() + size > length:
                 raise ValueError("MKVに不完全な要素があります。")
@@ -183,8 +185,18 @@ def _structure(path: Path, length: int) -> tuple[bool, bool]:
 
 
 @telemetry.trace("chapter.extract", path_arg=0)
-def extract(path: Path, tools: Tools, length: int) -> bytes:
-    expected = _structure(path, length)
+def extract(path: Path, tools: Tools, length: int, *, cancel=None) -> bytes:
+    # Keep the full safety check. Only the background reader yields I/O priority.
+    kernel = ctypes.windll.kernel32 if cancel is not None and sys.platform == "win32" else None
+    thread = ctypes.c_void_p(-2)  # GetCurrentThread pseudo-handle
+    low = kernel and kernel.SetThreadPriority(thread, 0x10000)
+    try:
+        expected = _structure(path, length, cancel)
+    finally:
+        if low:
+            kernel.SetThreadPriority(thread, 0x20000)
+    if cancel and cancel.is_set():
+        raise InterruptedError
     with TemporaryDirectory() as temp:
         chapters = Path(temp) / "chapters.xml"
         tags = Path(temp) / "tags.xml"
@@ -229,10 +241,10 @@ def _verify_timeline(path: Path, duration: int, timeline: ChapterTimeline | None
 
 @telemetry.trace("chapter.safety", path_arg=0)
 def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int,
-            timeline: ChapterTimeline | None = None) -> Snapshot:
+            timeline: ChapterTimeline | None = None, *, cancel=None) -> Snapshot:
     tools = detect(directory)
     before = identity(path)
-    xml = extract(path, tools, before[2])
+    xml = extract(path, tools, before[2], cancel=cancel) if cancel else extract(path, tools, before[2])
     physical = xml_format.parse(xml)
     _verify_timeline(path, duration, timeline)
     ChapterModel.validate(physical, timeline.container_ns if timeline else duration)

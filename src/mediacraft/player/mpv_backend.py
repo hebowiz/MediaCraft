@@ -26,6 +26,7 @@ class MpvBackend(PlayerBackend):
         self._dll_directory: Any | None = None
         self._requested_id: int | None = None
         self._untracked_load = False
+        self._end_error = None
         self._starting_id: int | None = None
         self._loaded_id: int | None = None
         self._plan = self._timed = None
@@ -64,6 +65,7 @@ class MpvBackend(PlayerBackend):
     @telemetry.trace("mpv.loadfile", path_arg=1)
     def load(self, path: Path, *, autoplay: bool = True) -> None:
         self._audio_anchor = None
+        self._end_error = None
         self._path = path
         self._timed = None
         player = self._require_player()
@@ -127,7 +129,15 @@ class MpvBackend(PlayerBackend):
             if telemetry.active:
                 telemetry.event("END_FILE", entry=event.data.playlist_entry_id,
                                 reason=event.data.reason, error=event.data.error)
-            self._loaded_id = None
+            ended = event.data.playlist_entry_id
+            if event.data.reason == 4 or event.data.error < 0:
+                self._end_error = (ended, event.data.error)
+            if ended == self._loaded_id:
+                self._loaded_id = None
+
+    def load_error(self):
+        if self._end_error and self._end_error[0] == self._requested_id:
+            return f"libmpv が読み込みを中断しました（エラー {self._end_error[1]}）。"
 
     def media_released(self) -> bool:
         return self._player.idle_active is True and self._player.path is None

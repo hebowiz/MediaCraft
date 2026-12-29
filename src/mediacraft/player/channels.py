@@ -113,6 +113,7 @@ class Plan:
     inset: Inset | None = None
     preroll: float = 2.
     timing: tuple[tuple[int, int], ...] = ()
+    unresolved: frozenset[int] = frozenset()
 
     def delay(self, track):
         if not self.timing or not track:
@@ -178,9 +179,29 @@ def _audio_start(packet):
     return None
 
 
+def playback_tracks(tracks, package):
+    """Only defer a track if the initial configuration cannot consume it."""
+    plan = Plan(tracks, 0, None, None, None)
+    video, audio = plan.choices("video"), plan.choices("audio")
+    ref = next((v for v in video if v.default), video[0] if video else None)
+    sound = next((a for a in audio if a.default), next((a for a in audio if a.selected),
+                 audio[0] if audio else None))
+    required = {t.index for t in (ref,sound) if t}
+    if package and package.raw:
+        saved = package.restore(plan)
+        if saved.timing:
+            return None
+        required.update(t.index for t in (saved.reference,saved.display,saved.audio,
+                        saved.inset.track if saved.inset else None) if t)
+        if saved.mixer:
+            required.update(t.index for t in audio)
+    return required
+
+
 @telemetry.trace("channels.probe", path_arg=0)
-def probe(path, tracks, origin, cancel: Event, *, preview=False):
+def probe(path, tracks, origin, cancel: Event, *, preview=False, priority=None):
     """Check FFmpeg stream identity and presentation bounds, without decoding video."""
+    deferred = frozenset()
     videos = {}
     audio_streams = {}
     starts, ends = {}, {}
@@ -217,7 +238,12 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
             # Duration tags are only hints. Measure actual presentation bounds.
             pending = set(videos) | set(audio_streams)
             video_packets = 0
+            scanned = 0
             for pkt in container.demux(*videos.values(), *audio_streams.values()):
+                scanned += pkt.size
+                if pending and not preview and scanned > 1024**3:
+                    telemetry.event("channels.limit", bytes=scanned, pending=sorted(pending))
+                    raise ValueError("1 GiB以内で開始位置を確認できないCHがあります。")
                 if cancel.is_set():
                     return
                 i = pkt.stream.index
@@ -229,9 +255,17 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                             telemetry.event("track.first", index=i, ns=start, video_packets=video_packets)
                             pending.remove(i)
                     continue
+                if (video_packets >= 512 and pending and matroska and container.duration
+                        and priority is not None and pending.isdisjoint(priority)):
+                    deferred = frozenset(pending)
+                    pending.clear()
+                    telemetry.event("channels.deferred", indices=sorted(deferred))
                 if video_packets >= 512 and not pending and container.duration:
+                    telemetry.event("channels.head", bytes=scanned, video_packets=video_packets)
                     ends.clear()
                     for index, stream in videos.items():
+                        if index in deferred:
+                            continue
                         ends[index] = tail_end(container, stream, cancel, starts[index])
                         telemetry.event("track.end", index=index, ns=ends[index])
                         if cancel.is_set():
@@ -261,7 +295,7 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
         tracks = tuple(replace(t, start=starts.get(t.index, 0), end=ends.get(t.index, 0),
                                presentation=tuple(sorted(presentation.get(t.index, ()))))
                        if t.selectable else t for t in tracks)
-    plan = Plan(tracks, origin, None, None, None)
+    plan = Plan(tracks, origin, None, None, None, unresolved=deferred)
     video = plan.choices("video")
     audio = plan.choices("audio")
     reference = next((v for v in video if v.default), video[0] if video else None)

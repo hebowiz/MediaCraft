@@ -203,6 +203,7 @@ class MainWindow(QMainWindow):
             return
         self.channels.reset()
         self.chapters.generation += 1
+        self.chapters.scan.set()
         self.chapters.pool.clear()
         app = QApplication.instance()
         if app is not None:

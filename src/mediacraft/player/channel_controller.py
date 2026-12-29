@@ -39,7 +39,10 @@ class ChannelController(QObject):
         self.generation = 0
         self.cancel = Event()
         self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(1)
+        self.pool.setMaxThreadCount(2)
+        self.watch = QTimer(self, interval=250)
+        self.watch.timeout.connect(self.monitor)
+        self.player.loading_stopped.connect(lambda: self.abort_loading("読み込みを中止しました。", stopped=True))
         self.timer = QTimer(self, singleShot=True, interval=180)
         self.timer.timeout.connect(self.apply)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
@@ -60,18 +63,55 @@ class ChannelController(QObject):
         self.video_uids = {}
         self.output_errors.clear()
         self.check = self.pending = bool(path)
+        self.watch.stop()
+        if path:
+            self.deadline = monotonic()+45
+            self.watch.start()
         self.failed = self.busy = self.close_requested = False
+        self.details = None
         self.plan = self.request = self.applying = None
         self.package = self.default = self.single = None
         self.reading = bool(path and self.player.check_packages and Path(path).suffix.lower() == ".mkv")
         if self.reading:
             from mediacraft.player import attachments
             cancel = self.cancel
-            self.worker(lambda: attachments.inspect(Path(path), cancel=cancel), self.inspected)
+            self.worker(lambda: attachments.inspect(Path(path), cancel=cancel, playback=True), self.inspected)
         if self.dialog:
             self.dialog.close()
             self.dialog.deleteLater()
             self.dialog = None
+
+    def monitor(self):
+        if not self.pending:
+            self.watch.stop()
+            return
+        if self.busy:
+            # apply_channels has its own deadlines and rollback. Never race its writes.
+            return
+        backend = getattr(self.backend, "_active", self.backend)
+        reason = getattr(backend, "load_error", lambda: None)()
+        if reason:
+            self.abort_loading(reason)
+        elif monotonic() >= self.deadline:
+            stage = "再生構成の読み込み" if self.reading else "動画の読み込み" if self.check else "基準CHの確認"
+            self.abort_loading(f"{stage}がタイムアウトしました。")
+
+    def abort_loading(self, message, *, stopped=False):
+        telemetry.event("load.cancel" if stopped else "load.error", reading=self.reading, check=self.check)
+        self.generation += 1
+        self.cancel.set()
+        self.pool.clear()
+        self.watch.stop()
+        self.timer.stop()
+        self.request = None
+        self.pending = self.reading = self.check = False
+        self.failed = True
+        self.player.release_start(safe=False)
+        self.player.retry_load = True
+        chapters = self.window.chapters
+        chapters.pending = False
+        chapters.render(message)
+        self.window.statusBar().showMessage(message, 10000)
 
     def worker(self, fn, callback):
         generation = self.generation
@@ -96,13 +136,15 @@ class ChannelController(QObject):
     def inspected(self, result):
         self.reading = False
         if not isinstance(result, Exception) and result.identity != self.player.package_identity:
-            result = ValueError("読み込み中にファイルが変わりました。")
+            self.abort_loading("読み込み中にファイルが変わりました。")
+            return
+        if isinstance(result, OSError):
+            self.abort_loading(f"再生構成を読み込めません。{result}")
+            return
         if isinstance(result, Exception):
             self.window.statusBar().showMessage(f"再生構成を使用できません。{result}", 7000)
         else:
             self.package = result
-        if not self.package or not self.package.raw:
-            self.player.release_start()
         self.detect()
 
     def detect(self, *_):
@@ -110,12 +152,15 @@ class ChannelController(QObject):
             return
         self.check = False
         try:
-            from mediacraft.player.channels import Plan, identify, probe
+            from mediacraft.player.channels import Plan, identify, probe, playback_tracks
             saved = self.package and self.package.raw
             info = self.backend.package_info() if saved else self.backend.channel_info()
             if not info:
+                if saved:
+                    self.abort_loading("保存済みのCHと再生トラックを照合できません。")
+                    return
                 self.pending = False
-                self.player.release_start(safe=not saved)
+                self.player.release_start()
                 if self.package and not saved and (simple := self.backend.package_info()):
                     tracks = identify(simple[0])
                     selected = {t.kind: t for t in tracks if t.selectable and t.selected}
@@ -134,13 +179,18 @@ class ChannelController(QObject):
                     and not any(sum(t.selectable and t.kind == k for t in media) > 1
                                 for k in ("audio", "video"))):
                 self.pending = False
+                self.player.release_start()
                 return
             path, cancel = self.player.current_file, self.cancel
             self.window.statusBar().showMessage("基準CHを確認中（時間は推定値）…")
             adapter = self.window.preview
+            package = self.package
+            prioritize = self.player.start_pending and not adapter
             def analyze():
-                plan = probe(path, tracks, info[1], cancel, preview=adapter is not None)
+                priority = playback_tracks(tracks, package) if prioritize else None
+                plan = probe(path, tracks, info[1], cancel, preview=adapter is not None, priority=priority)
                 return adapter.restore(plan) if adapter and plan else plan
+            self.details = lambda: probe(path, tracks, info[1], cancel)
             self.worker(analyze, self.probed)
         except Exception as exc:
             self.finished(exc)
@@ -156,8 +206,8 @@ class ChannelController(QObject):
             try:
                 result = self.package.restore(result)
             except Exception as exc:
-                self.package = None
-                self.window.statusBar().showMessage(f"保存済みのCHを確認できません。{exc}", 8000)
+                self.abort_loading(f"保存済みのCHを確認できません。{exc}")
+                return
         self.request = result
         self.requested_at = monotonic()
         self.apply()
@@ -238,6 +288,8 @@ class ChannelController(QObject):
         if isinstance(result, Exception):
             self.player.release_start(safe=False)
             self.failed = old is None
+            if self.failed and self.package and self.package.raw:
+                self.player.retry_load = True
             message = f"マルチCH：{result}"
             self.window.statusBar().showMessage(message, 8000)
             if self.request:
@@ -252,10 +304,11 @@ class ChannelController(QObject):
         self.player.release_start()
         if self.window.preview:
             self.window.preview.applied(result)
-        self._set_interactive(result.inset is not None)
-        self.action.setEnabled(True)
-        self.video_uids = self.output_tracks()
-        self.output_action.setEnabled(bool(self.video_uids))
+        if result.unresolved:
+            self.window.statusBar().showMessage("再生中。未使用CHの開始時刻を確認しています…")
+            self.worker(self.details, self.detailed)
+        else:
+            self.enable_controls()
         if result.reference and (not old or old.reference != result.reference):
             if old or result.offset:
                 self.window._ab_repeat_controller.clear()
@@ -267,9 +320,36 @@ class ChannelController(QObject):
         elif self.dialog:
             self.dialog.sync(result)
 
+    def detailed(self, result):
+        try:
+            if isinstance(result, Exception):
+                raise result
+            if result is None or not self.plan:
+                return
+            if self.package:
+                from mediacraft.player.attachments import stamp
+                if stamp(self.player.current_file) != self.package.identity:
+                    raise ValueError("ファイルが変化しました。")
+            full = self.package.restore(result) if self.package and self.package.raw else result
+            if (full.reference, full.display, full.audio, full.inset) != (
+                    self.plan.reference, self.plan.display, self.plan.audio, self.plan.inset):
+                raise ValueError("使用中のCHと解析結果が一致しません。")
+        except Exception as exc:
+            self.window.statusBar().showMessage(f"未使用CHを確認できません。{exc}", 10000)
+            return
+        self.default, self.plan = result, full
+        self.enable_controls()
+        self.window.statusBar().showMessage("全CHの確認が完了しました。", 3000)
+
+    def enable_controls(self):
+        self._set_interactive(self.plan.inset is not None)
+        self.action.setEnabled(True)
+        self.video_uids = self.output_tracks()
+        self.output_action.setEnabled(bool(self.video_uids))
+
     def available(self):
         chapters = self.window.chapters
-        return not (self.pending or self.busy or self.request or self.failed or self.reading
+        return not ((self.plan and self.plan.unresolved) or self.pending or self.busy or self.request or self.failed or self.reading
                     or chapters.session or chapters.prompting or self.window._frame_controller.stepping
                     or chapters.slider.isSliderDown() or (self.pip and self.pip.handle))
 
@@ -353,10 +433,12 @@ class ChannelController(QObject):
                     self.window.statusBar().showMessage(str(exc), 8000)
             else:
                 self.pending = self.check = True
+                self.deadline = monotonic()+45
+                self.watch.start()
                 self.detect()
 
         self.reading = True
-        self.worker(lambda: attachments.inspect(path, cancel=cancel), received)
+        self.worker(lambda: attachments.inspect(path, cancel=cancel, playback=True), received)
 
     def save(self, *, delete=False):
         from mediacraft.player.config_session import ConfigurationSession

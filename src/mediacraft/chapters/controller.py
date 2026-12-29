@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Event
 from mediacraft import telemetry
 
 from PySide6.QtCore import QObject, QThreadPool, Signal, Slot, Qt
@@ -25,7 +26,8 @@ class ChapterController(QObject):
         self.prompting = False
         self.panel.save.clicked.connect(lambda: self.save())
         self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(1)
+        self.scan = Event()
+        self.pool.setMaxThreadCount(2)
         self.completed.connect(self._complete, Qt.ConnectionType.QueuedConnection)
         self.panel.add.clicked.connect(self.add)
         self.panel.retime.clicked.connect(self.move)
@@ -39,6 +41,8 @@ class ChapterController(QObject):
         self.reset()
 
     def reset(self, path: str = ""):
+        self.scan.set()
+        self.scan = Event()
         self.pool.clear()
         self.generation += 1
         self.unknown = False
@@ -84,6 +88,14 @@ class ChapterController(QObject):
             if self.window.channels.pending:
                 return
             try:
+                # An immediate seek can emit the cached container duration before
+                # the first refresh with the newly applied reference clock.
+                plan = self.window.channels.plan
+                if plan and plan.reference:
+                    current = self.backend.duration()
+                    if current != duration:
+                        telemetry.event("chapters.clock", cached=duration, current=current)
+                    duration = current
                 rows = self.backend.chapters()
                 if rows is None:
                     return
@@ -106,7 +118,6 @@ class ChapterController(QObject):
             elif self.window.channels.failed or duration <= 0:
                 self.render("読み取り専用：時刻原点または総時間が未確定です。")
             else:
-                plan = self.window.channels.plan
                 timeline = None
                 if plan and plan.reference:
                     try:
@@ -121,7 +132,8 @@ class ChapterController(QObject):
                     return
                 self.render("MKVを確認中…")
                 directory = self.window._settings.mkvtoolnix_directory()
-                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND), timeline),
+                scan = self.scan
+                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND), timeline, cancel=scan),
                             self.inspected)
         if self.model.items:
             self.panel.highlight(self.current(round(seconds * SECOND)))

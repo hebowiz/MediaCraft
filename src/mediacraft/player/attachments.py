@@ -94,8 +94,91 @@ def _hash(stream, start, stop):
     return h.digest()
 
 
+def _indexed_metadata(stream, length, cancel):
+    """Validate the front directory and chained SeekHeads for playback only."""
+    base = stream.tell()
+    seek, cluster, cues, info = 0x114D9B74, 0x1F43B675, 0x1C53BB6B, 0x1549A966
+    found = {}
+    heads = []
+    address = base
+    for tag, size, end in _entries(stream, length, cancel):
+        if tag == cluster:
+            first_cluster = address
+            break
+        if tag == seek:
+            heads.append(address)
+        if tag in (TRACKS, ATTACHMENTS, info):
+            found[address] = tag
+        address = end
+        config.require(len(heads) <= 2)
+    else:
+        raise ValueError
+    checked = set()
+    indexed = {}
+    while heads:
+        pos = heads.pop()
+        if pos in checked:
+            continue
+        checked.add(pos)
+        config.require(len(checked) <= 2)
+        stream.seek(pos)
+        tag, n = service._element(stream)
+        stop = stream.tell()+n
+        config.require(tag == seek and n <= 4*1024**2 and stop <= length)
+        for entry, _, end in _entries(stream, stop, cancel):
+            if entry != 0x4DBB:
+                continue
+            fields = _fields(stream, end, {0x53AB:4, 0x53AC:8})
+            wanted = int.from_bytes(fields[0x53AB], "big")
+            address = base + int.from_bytes(fields[0x53AC], "big")
+            config.require(base <= address < length)
+            if wanted == seek:
+                heads.append(address)
+                config.require(len(heads) <= 2)
+            elif wanted in (TRACKS, ATTACHMENTS, cues, info):
+                config.require(wanted not in indexed)
+                indexed[wanted] = address
+    config.require({TRACKS, cues, info} <= indexed.keys())
+    for wanted, addr in indexed.items():
+        stream.seek(addr)
+        actual, size = service._element(stream)
+        config.require(actual == wanted and stream.tell()+size <= length)
+        if wanted != cues:
+            found[addr] = wanted
+        elif addr > first_cluster:
+            # Also catch unindexed attachments appended after a terminal Cues.
+            address = stream.tell()+size
+            stream.seek(address)
+            for tag, _, end in _entries(stream, length, cancel):
+                if tag == cluster:
+                    break
+                if tag in (TRACKS, ATTACHMENTS, info):
+                    found[address] = tag
+                address = end
+    return sorted(found.items())
+
+
+def _metadata(stream, length, cancel, playback):
+    if playback:
+        base = stream.tell()
+        try:
+            entries = _indexed_metadata(stream, length, cancel)
+        except (KeyError, ValueError, OverflowError):
+            stream.seek(base)
+            telemetry.event("attachment.fallback")
+        else:
+            telemetry.event("attachment.index", count=len(entries))
+            for pos, expected in entries:
+                stream.seek(pos)
+                tag, size = service._element(stream)
+                config.require(tag == expected)
+                yield tag, size, stream.tell()+size
+            return
+    yield from _entries(stream, length, cancel)
+
+
 @telemetry.trace("attachment.inspect", path_arg=0)
-def inspect(path, *, writing=False, cancel=None):
+def inspect(path, *, writing=False, cancel=None, playback=False):
     """Skip Cluster payloads. Never extract a filename from the file onto disk."""
     before = stamp(path)
     tracks, numbers, track_ids = {}, {}, set()
@@ -108,7 +191,7 @@ def inspect(path, *, writing=False, cancel=None):
         config.require(tag == 0x1A45DFA3 and size <= 65536 and b"matroska" in stream.read(size))
         tag, size = service._element(stream)
         config.require(tag == 0x18538067 and stream.tell()+size == before[2])
-        for tag, size, end in _entries(stream, before[2], cancel):
+        for tag, size, end in _metadata(stream, before[2], cancel, playback and not writing):
             if tag in (TRACKS, ATTACHMENTS, 0x1549A966):
                 config.require(tag not in seen)
             seen.add(tag)

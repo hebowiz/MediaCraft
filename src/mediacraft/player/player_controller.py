@@ -20,6 +20,7 @@ class PlayerController(QObject):
     manual_navigation_started = Signal()
     seek_started = Signal()
     file_changed = Signal(str)
+    loading_stopped = Signal()
     media_ended = Signal(str)
     error_occurred = Signal(str)
 
@@ -38,6 +39,7 @@ class PlayerController(QObject):
         self._frame_inspection = False
         self._end_reported = False
 
+        self.retry_load = False
         self.check_packages = self.start_pending = False
         self._suspended = False
         self._timer = QTimer(self)
@@ -122,6 +124,7 @@ class PlayerController(QObject):
             self._fail(str(exc))
             return False
 
+        self.retry_load = False
         self._current_file = media_path
         self._position = 0.0
         self._duration = 0.0
@@ -149,6 +152,9 @@ class PlayerController(QObject):
                 self._fail(str(exc))
 
     def toggle_play_pause(self) -> None:
+        if self.retry_load and self._current_file:
+            self.load_file(self._current_file)
+            return
         if self.start_pending:
             play = self._state is not PlaybackState.PLAYING
             self._set_state(PlaybackState.PLAYING if play else PlaybackState.PAUSED)
@@ -176,6 +182,12 @@ class PlayerController(QObject):
         if self._current_file is None:
             return
         try:
+            if self.start_pending and not self._suspended:
+                self.loading_stopped.emit()
+                self._backend.clear_media()
+                self.playback_changed.emit(False)
+                self._set_state(PlaybackState.STOPPED)
+                return
             self._backend.stop()
         except BackendError as exc:
             self._fail(str(exc))
@@ -200,7 +212,7 @@ class PlayerController(QObject):
             except BackendError as exc:
                 self._fail(str(exc))
                 return False
-        self.start_pending = False
+        self.retry_load = self.start_pending = False
         self._current_file = None
         self._position = 0.0
         self._duration = 0.0
