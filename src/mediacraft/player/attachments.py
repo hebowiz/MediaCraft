@@ -1,5 +1,5 @@
 """Bounded Matroska metadata reads and targeted, verified attachment edits."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -35,12 +35,18 @@ class Package:
         return result
 
     def restore(self, plan):
-        ref, state = config.decode(self.raw, self.tracks)
-        return config.apply(plan, self.ids(plan), state, ref, state["audio"])
+        ref, state, offsets = config.decode(self.raw, self.tracks, with_timing=True)
+        ids = self.ids(plan)
+        restored = config.apply(plan, ids, state, ref, state["audio"])
+        timing = tuple((i, offsets[uid]) for i, uid in ids.items()) if any(offsets.values()) else ()
+        return replace(restored, timing=timing)
 
     def encode(self, plan):
         ids = self.ids(plan)
-        return config.encode(self.tracks, ids[plan.reference.index], config.settings(plan, ids))
+        values = None
+        if plan.timing or self.raw and json.loads(self.raw)["schemaVersion"] == 2:
+            values = {ids[t.index]: plan.delay(t) for t in plan.tracks if t.selectable}
+        return config.encode(self.tracks, ids[plan.reference.index], config.settings(plan, ids), values)
 
 
 def stamp(path):
@@ -220,7 +226,9 @@ def prepare(path, loaded, plan, delete, directory, root):
     config.require(before.identity == loaded.identity and before.raw == loaded.raw)
     tools = service.detect(directory)
     _extract(path, before, tools)
-    raw = None if delete else before.encode(plan)
+    raw = None if delete else (plan if isinstance(plan, bytes) else before.encode(plan))
+    if raw is not None:
+        config.decode(raw, before.tracks)
     if before.raw == raw:
         raise ValueError("保存する変更がありません。")
     root.mkdir(parents=True, exist_ok=True)

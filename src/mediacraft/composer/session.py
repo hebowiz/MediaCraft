@@ -38,6 +38,7 @@ class ComposerProcess(QProcess):
         self.player = player
         self.closing = False
         self.ready = False
+        self.release = None
         self.readyReadStandardOutput.connect(self.receive)
         self.finished.connect(self.ended)
         self.errorOccurred.connect(self.failed)
@@ -66,10 +67,21 @@ class ComposerProcess(QProcess):
             self.write(b"close\n")
         return False
 
+    def reply(self, message):
+        if self.state() == QProcess.ProcessState.Running:
+            self.write(b"released " + json.dumps(message).encode() + b"\n")
+        elif self.release:
+            self.release.returned(())
+
     def receive(self):
         while self.canReadLine():
             msg = bytes(self.readLine()).strip()
-            if msg == b"cancel":
+            if msg.startswith(b"release "):
+                from mediacraft.composer.bridge import release_player
+                release_player(self, msg[8:])
+            elif msg.startswith(b"return ") and self.release:
+                self.release.returned(json.loads(msg[7:]))
+            elif msg == b"cancel":
                 self.closing = False
             elif msg == b"ready":
                 self.ready = True
@@ -94,6 +106,8 @@ class ComposerProcess(QProcess):
 
     def ended(self, code, reason):
         self.receive()
+        if self.release:
+            self.release.returned(())
         self.ready = False
         closing, self.closing = self.closing, False
         if code or reason == QProcess.ExitStatus.CrashExit:

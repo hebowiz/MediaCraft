@@ -47,3 +47,29 @@ def test_timed_input(player, qtbot, tmp_path):
     ctrl.change(orig)
     wait(lambda: ctrl.available())
     assert ctrl.plan == orig and not warnings
+
+
+def test_single_automatic(player, qtbot, tmp_path):
+    from mediacraft.composer.existing import open_mkv, save_metadata
+    from test_export_integration import create
+    from test_chapter_integration import TOOLS
+    from test_configuration_integration import media
+
+    w, warnings = player
+    ctrl, b = w.channels, w.channels.backend
+    src = create(tmp_path / "one.mkv")
+    p = open_mkv(src.path, TOOLS)
+    before = media(src.path)
+    assert not p.preview
+    q = save_metadata(p.move(p.default_audio, 200*MS, False), TOOLS, tmp_path)
+    assert q.saved_correction(q.clips[1]) == 200*MS
+    assert media(src.path) == before
+    renamed = src.path.rename(tmp_path / "new.mkv")
+    w._load_file(str(renamed), autoplay=False)
+    qtbot.waitUntil(ctrl.available, timeout=20000)
+    assert ctrl.plan.delay(ctrl.plan.audio) == 200*MS
+    assert b._mpv._timed and b._mpv._player.aid == 2
+    assert w._controller.current_file == renamed
+    b.seek_absolute(3)
+    qtbot.waitUntil(lambda: b.settled_position() == 3)
+    assert not warnings

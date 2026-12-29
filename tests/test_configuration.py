@@ -67,3 +67,33 @@ def test_unreadable():
                 b'{"schemaVersion":1,' + pkg.raw[1:]):
         with pytest.raises(ValueError):
             replace(pkg, raw=raw).restore(plan)
+
+
+def test_timing_schema():
+    plan, pkg = example()
+    assert json.loads(pkg.raw)["schemaVersion"] == 1
+    timing = tuple((t.index, (0, -1, 200000000, 1)[i]) for i,t in enumerate(plan.tracks))
+    plan = replace(plan, timing=timing)
+    raw = pkg.encode(plan)
+    data = json.loads(raw)
+    assert data["schemaVersion"] == 2
+    values = data["timing"]["offsetNsByTrackUid"]
+    uid = pkg.numbers[11]
+    assert values[uid] == "-1"
+    loaded = replace(pkg, raw=raw)
+    assert loaded.restore(plan) == plan
+    new = replace(plan, reference=plan.display)
+    assert new.delay(plan.reference) == -200000000
+    assert new.delay(plan.display) == 0
+    assert replace(loaded, raw=loaded.encode(new)).restore(plan).delay(plan.audio) == -199999999
+    for bad in (-1, True, "01", "-0", "+4", "1.0", "9223372036854775808", "-9223372036854775809"):
+        values[uid] = bad
+        with pytest.raises(ValueError):
+            configuration.decode(json.dumps(data).encode(), pkg.tracks)
+    del values[uid]
+    with pytest.raises(ValueError):
+        configuration.decode(json.dumps(data).encode(), pkg.tracks)
+    values[uid] = "0"
+    values[data["referenceVideoUid"]] = "1"
+    with pytest.raises(ValueError):
+        configuration.decode(json.dumps(data).encode(), pkg.tracks)

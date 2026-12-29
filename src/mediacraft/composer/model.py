@@ -102,6 +102,7 @@ class EditTarget:
     identity: tuple
     attachment_hash: str
     saved_ns: dict
+    playback_hash: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,6 @@ class Project:
     default_audio: str = ""
     chapters: tuple[Chapter, ...] = ()
     preview: dict = field(default_factory=dict)
-
     target: EditTarget | None = None
 
     def physical(self, clip):

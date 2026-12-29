@@ -36,7 +36,8 @@ def encode(project, folder):
     if target := project.target:
         data.update(schemaVersion=3, editTarget=dict(
             sourceId=target.source_id, identity=list(map(str, target.identity)),
-            attachmentHash=target.attachment_hash, savedNs={k: str(v) for k,v in target.saved_ns.items()}))
+            attachmentHash=target.attachment_hash, playbackHash=target.playback_hash,
+            savedNs={k: str(v) for k,v in target.saved_ns.items()}))
     return data
 
 
@@ -106,7 +107,8 @@ def decode(data, folder):
         require(all(abs(ns) < 2**63 for ns in values.values()))
         identity = tuple(integer(x) for x in row["identity"])
         require(len(identity) == 5 and re.fullmatch("[a-f0-9]{64}", row["attachmentHash"]))
-        project = replace(project, target=EditTarget(source.source_id, identity, row["attachmentHash"], values))
+        project = replace(project, target=EditTarget(source.source_id, identity, row["attachmentHash"], values,
+                                                    row.get("playbackHash", "")))
     validate_preview(project.preview)
     return project
 

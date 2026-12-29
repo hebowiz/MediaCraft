@@ -34,6 +34,7 @@ class ConfigurationSession(SaveSession):
     def record(self, result):
         if isinstance(result, attachments.Package):
             self.ctrl.package = result
+            self.player.package_identity = result.identity
             snap = self.chapters.snapshot
             if snap and snap.identity == self.original.identity:
                 self.chapters.snapshot = replace(snap, identity=result.identity)

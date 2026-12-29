@@ -100,7 +100,7 @@ class SaveSession(QObject):
                 if self.backend.media_released() and self.window.chapter_readers_idle():
                     self.timer.stop()
                     self.chapters.render("MKVに書き込み・検証中…")
-                    self.chapters.worker(self.commit, self._written)
+                    self.released()
                 return
             position = self.backend.settled_position()
             if not self.backend.ready() or position is None:
@@ -139,6 +139,9 @@ class SaveSession(QObject):
                 return
             self.restore_error = str(exc)
         self._finish()
+
+    def released(self):
+        self.chapters.worker(self.commit, self._written)
 
     def _configured(self, error):
         if error:

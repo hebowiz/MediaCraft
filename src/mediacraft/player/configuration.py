@@ -76,14 +76,26 @@ def _unique(pairs):
     return obj
 
 
-def decode(raw, tracks):
+def decode(raw, tracks, *, with_timing=False):
     """Reject unknown fields and versions, including on replacement or deletion."""
     try:
         require(0 < len(raw) <= LIMIT)
         data = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
-        require(data.keys() == {"format", "schemaVersion", "tracks", "referenceVideoUid", "layout", "audio"})
-        if data["format"] != "MediaCraft" or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1:
+        version = data["schemaVersion"]
+        if data["format"] != "MediaCraft" or type(version) is not int or version not in (1, 2):
             raise ValueError("未対応の再生構成です。")
+        fields = {"format", "schemaVersion", "tracks", "referenceVideoUid", "layout", "audio"}
+        require(data.keys() == (fields | {"timing"} if version == 2 else fields))
+        delays = dict.fromkeys(tracks, 0)
+        if version == 2:
+            require(data["timing"].keys() == {"offsetNsByTrackUid"})
+            rows = data["timing"]["offsetNsByTrackUid"]
+            require(rows.keys() == tracks.keys())
+            for uid, value in rows.items():
+                require(type(value) is str and re.fullmatch(r"0|-?[1-9][0-9]{0,18}", value)
+                        and -(2**63) <= int(value) < 2**63)
+                delays[uid] = int(value)
+            require(delays[data["referenceVideoUid"]] == 0)
         require(data["tracks"] == tracks)
         video = {uid for uid, t in tracks.items() if t["kind"] == "video"}
         sound = set(tracks) - video
@@ -106,13 +118,13 @@ def decode(raw, tracks):
         validate_preview(state)
         if not enabled:
             state["mixer"] = {}
-        return ref, state
+        return (ref, state, delays) if with_timing else (ref, state)
     except (KeyError, TypeError, AttributeError, RecursionError, OverflowError,
             UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("再生構成のJSONが不正です。") from exc
 
 
-def encode(tracks, main, state):
+def encode(tracks, main, state, delays=None):
     validate_preview(state)
     selected = state["audio"]
     strips = state["mixer"]
@@ -124,12 +136,14 @@ def encode(tracks, main, state):
                          for k in sorted(sounds)})
     data = dict(format="MediaCraft", schemaVersion=1, tracks=tracks, referenceVideoUid=main,
                 layout=dict(large=state["large"], insets=rows), audio=audio)
+    if delays is not None:
+        data.update(schemaVersion=2, timing=dict(offsetNsByTrackUid={k: str(v) for k,v in delays.items()}))
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
     decode(raw, tracks)
     return raw
 
 
-def composer_bytes(project, mapping, tracks):
+def composer_bytes(project, mapping, tracks, *, direct=False):
     keys = {row["clipId"]: row["uid"] for row in mapping}
     state = project.preview
     view = keys[state.get("large") or project.main]
@@ -137,4 +151,7 @@ def composer_bytes(project, mapping, tracks):
     selected = keys[sound] if sound else ""
     rows = [dict(clipId=keys[r["clipId"]], options=r["options"]) for r in state.get("insets", ())]
     strips = {keys[k]: value for k, value in state.get("mixer", {}).items()}
-    return encode(tracks, keys[project.main], dict(large=view, audio=selected, insets=rows, mixer=strips))
+    delays = None
+    if direct or project.target:
+        delays = {keys[c.clip_id]: project.correction(c) if direct else 0 for c in project.active}
+    return encode(tracks, keys[project.main], dict(large=view, audio=selected, insets=rows, mixer=strips), delays)

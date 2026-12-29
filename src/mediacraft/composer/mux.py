@@ -425,6 +425,13 @@ def validate(project):
             raise ValueError("基準映像と既定音声の指定を確認してください。")
     if project.clip(project.main).offset:
         raise ValueError("基準映像の開始時刻は0秒にしてください。")
+    if project.outside and project.target:
+        shifted = tuple(replace(ch, start_ns=ch.start_ns+project.shift) for ch in project.chapters)
+        try:
+            ChapterModel.validate(shifted, max(c.end for c in project.active)+project.shift)
+        except ValueError as exc:
+            raise ValueError(f"出力先の時間範囲にチャプターを保持できません。{exc}") from exc
+        return
     if project.outside:
         raise ValueError("基準映像の範囲外にあるチャプターを調整してください。")
     ChapterModel.validate(project.chapters, project.duration)

@@ -48,12 +48,18 @@ def main():
     if managed:
         source, sink = pipes()
         editor.open_output.connect(lambda path: print("open", json.dumps(path), file=sink, flush=True))
+        editor.managed = True
+        editor.reader_command.connect(lambda op, data: print(op, json.dumps(data), file=sink, flush=True))
         commands = SimpleQueue()
         Thread(target=listen, args=(commands, source), daemon=True).start()
 
         def poll():
             while not commands.empty():
                 command = commands.get()
+                if command.startswith(b"released "):
+                    if editor.writer:
+                        editor.writer.grant(json.loads(command[9:]))
+                    continue
                 modal = QApplication.activeModalWidget()
                 target = modal or editor
                 if editor.isMinimized():

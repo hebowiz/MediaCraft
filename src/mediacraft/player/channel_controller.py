@@ -362,7 +362,7 @@ class ChannelController(QObject):
         if (chapters.pending or chapters.pool.activeThreadCount() or self.backend.settled_position() is None):
             self.window._show_toast("読み込みとシークの完了後に操作してください。")
             return
-        action = "削除" if delete else "保存"
+        action = "削除（CH別の時間補正も削除）" if delete else "保存"
         chapters.prompting = True
         try:
             if not chapters.confirm(

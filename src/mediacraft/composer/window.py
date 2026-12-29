@@ -48,6 +48,9 @@ def panel():
 
 class Composer(QMainWindow):
     open_output = Signal(str)
+    reader_command = Signal(str, object)
+    managed = False
+    writer = None
 
     def __init__(self, directory=""):
         super().__init__()
@@ -105,6 +108,14 @@ class Composer(QMainWindow):
         line(tools, button("＋ 素材を追加", self.browse), button("再リンク…", self.relink),
              button("素材を削除", lambda: self.remove(True)), button("プロジェクト保存…", self.save),
              self.undo_button, None, self.summary, self.refresh_button, self.export_button)
+        self.save_playback = button("再生設定を保存…", self.save_metadata)
+        self.save_markers = button("チャプターを保存…", lambda: self.save_metadata(chapters=True))
+        self.target_label = QLabel()
+        self.target_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.target_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.save_hint = QLabel()
+        line(tools, button("MKVを再編集…", self.edit_mkv), self.target_label, self.save_hint,
+             self.save_markers, self.save_playback)
         vertical = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(vertical, 1)
         upper = QSplitter()
@@ -255,7 +266,7 @@ class Composer(QMainWindow):
 
     def wave_busy(self):
         p = self.preview
-        return (self.jobs.busy or p.locked or p.desired is not None
+        return (self.writer is not None or self.jobs.busy or p.locked or p.desired is not None
                 or (p.ready and not p.player.channels.backend.is_paused()))
 
     def clear_waves(self):
@@ -280,14 +291,14 @@ class Composer(QMainWindow):
         QMessageBox.warning(self, "メディアコンポーザー", str(exc))
 
     def controls(self):
-        busy = self.jobs.busy
+        busy = self.jobs.busy or self.writer is not None
         editable = not busy and not self.preview.locked
         moving = self.preview.desired is not None
         self.project_menu.setEnabled(editable and not moving)
         for panel in self.edit_panels:
             panel.setEnabled(editable and (not moving or panel is self.edit_panels[-1]))
         self.preview.setEnabled(not busy)
-        self.cancel_button.setVisible(busy)
+        self.cancel_button.setVisible(busy and not self.writer)
         self.progress.setVisible(busy)
 
     def start(self, text, fn, callback):
@@ -303,6 +314,9 @@ class Composer(QMainWindow):
     @Slot(object)
     def completed(self, result):
         self.jobs.busy = False
+        if self.writer:
+            self.writer.done(result)
+            return
         self.controls()
         # A late click cannot undo an already published MKV.
         if isinstance(result, ExportResult):
@@ -324,7 +338,32 @@ class Composer(QMainWindow):
         i = self.table.currentRow()
         return self.project.clips[i] if 0 <= i < len(self.project.clips) else None
 
+    def save_metadata(self, *, chapters=False):
+        from mediacraft.composer.writer import request
+        request(self, chapters=chapters)
+
     def title(self):
+        from mediacraft.composer.existing import chapters_dirty, output_reason, playback_hash
+
+        p = self.project
+        reason = output_reason(p)
+        dirty = chapters_dirty(p)
+        path = p.source(p.target.source_id).path if p.target else None
+        self.target_label.setText(path.name if path else "複数素材の編集")
+        self.target_label.setToolTip(str(path or ""))
+        self.save_playback.setEnabled(not reason and not self.issues)
+        self.save_markers.setEnabled(not reason and not self.issues and dirty)
+        hint = "再生設定は再多重化不要"
+        if not reason and playback_hash(p) != p.target.playback_hash:
+            hint = "再生設定に未保存の変更あり（再多重化不要）"
+        if reason:
+            hint = reason + ("：MKV出力が必要" if p.target else "")
+        if self.issues:
+            hint = "素材と保存先を確認してください。"
+        if dirty:
+            hint += "　未保存のチャプターあり"
+        self.save_hint.setText(hint)
+        self.save_playback.setToolTip(hint)
         name = self.path.name if self.path else "新規プロジェクト"
         self.setWindowTitle(f"{name}{' *' if self.saved != self.project else ''}  —  MediaCraft コンポーザー")
         videos = sum(c.track.kind == "video" for c in self.project.active)
@@ -610,12 +649,12 @@ class Composer(QMainWindow):
             self.change(replace(self.project, chapters=items[:i]+items[i+1:]))
 
     def dragEnterEvent(self, event):
-        if not self.jobs.busy and not self.preview.locked and any(u.isLocalFile() for u in event.mimeData().urls()):
+        if not self.writer and not self.jobs.busy and not self.preview.locked and any(u.isLocalFile() for u in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if paths and not self.jobs.busy and not self.preview.locked and self.preview.desired is None:
+        if paths and not self.writer and not self.jobs.busy and not self.preview.locked and self.preview.desired is None:
             event.acceptProposedAction()
             if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".mcproj":
                 self.read(Path(paths[0]))
@@ -674,7 +713,8 @@ class Composer(QMainWindow):
         if self.project == self.saved:
             return True
         b = QMessageBox.StandardButton
-        answer = QMessageBox.question(self, "未保存のプロジェクト", "変更を保存しますか？",
+        prompt = "変更をプロジェクトに保存しますか？ MKVは変更しません。"
+        answer = QMessageBox.question(self, "未保存のプロジェクト", prompt,
                                       b.Save | b.Discard | b.Cancel, b.Cancel)
         return answer == b.Discard or (answer == b.Save and self.save())
 
@@ -700,7 +740,7 @@ class Composer(QMainWindow):
     def edit_mkv(self, path=None):
         from mediacraft.composer.existing import open_mkv
 
-        if self.jobs.busy or self.preview.locked or self.preview.desired:
+        if self.writer or self.jobs.busy or self.preview.locked or self.preview.desired:
             self.notice("処理の完了後にMKVを開いてください。")
             return
         if not path:
@@ -754,7 +794,7 @@ class Composer(QMainWindow):
         self.path = path
         self.saved = self.project
         self.title()
-        self.notice(f"保存しました。{path}")
+        self.notice(f"プロジェクトを保存しました。MKVは変更していません。{path}")
         return True
 
     def accept_details(self, exact):
@@ -895,6 +935,10 @@ class Composer(QMainWindow):
         self.title()
 
     def closeEvent(self, event):
+        if self.writer:
+            self.notice("保存と再生復元の完了後に閉じてください。")
+            event.ignore()
+            return
         if self.jobs.busy:
             self.jobs.cancel.set()
             self.notice("中止処理の完了後に閉じてください。")
