@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -91,6 +91,7 @@ class Composer(QMainWindow):
         self.project_menu.addSeparator()
         self.project_menu.addAction("詳細解析で素材を追加…", lambda: self.browse(detailed=True))
         self.project_menu.addAction("プレビューを閉じる", lambda: self.preview.dispose(clear=True))
+        self.project_menu.addAction("波形キャッシュを削除", self.clear_waves)
         self.project_menu.addAction("MKV出力…", self.export)
         self.summary = QLabel()
         self.summary.setObjectName("heading")
@@ -162,6 +163,15 @@ class Composer(QMainWindow):
         self.offset.valueChanged.connect(self.adjust)
         self.timeline = Timeline()
         self.timeline.setMinimumHeight(132)
+        self.timeline.waves.busy = self.wave_busy
+        self.timeline.waves.message.connect(self.notice)
+        self.wave_toggle = QCheckBox("波形")
+        self.wave_toggle.setToolTip("元音声の波形を表示します。再生中は新しい区間の解析を休止します。")
+        self.wave_size = QComboBox()
+        self.wave_size.addItems(["高さ 小", "高さ 中", "高さ 大"])
+        self.wave_size.setToolTip("音声レーンの高さ")
+        self.wave_toggle.toggled.connect(self.wave_options)
+        self.wave_size.currentIndexChanged.connect(self.wave_options)
         self.timeline.selected.connect(self.table.selectRow)
         self.timeline.moved.connect(self.move_clip)
         self.timeline.adjusting.connect(self.drag_preview)
@@ -171,7 +181,7 @@ class Composer(QMainWindow):
         self.time.setObjectName("heading")
         line(bl, self.group, QLabel("開始"), self.offset,
              button("−1F（推定）", lambda: self.step(-1)), button("＋1F（推定）", lambda: self.step(1)),
-             button("リセット", self.reset), None, self.time,
+             button("リセット", self.reset), None, self.time, self.wave_toggle, self.wave_size,
              button("−", lambda: self.timeline.zoom(.65)), button("＋", lambda: self.timeline.zoom(1.55)),
              button("全体", lambda: self.timeline.zoom(1, True)))
         bl.addWidget(self.timeline)
@@ -179,6 +189,9 @@ class Composer(QMainWindow):
         self.edit_panels = (self.toolbar, side, lower)
         self.splitters = {"vertical": vertical, "upper": upper, "side": side}
         prefs = QSettings()
+        self.wave_size.setCurrentIndex(min(2, max(0, prefs.value("composer/waveSize", 1, type=int))))
+        self.wave_toggle.setChecked(prefs.value("composer/waves", False, type=bool))
+        self.wave_options()
         if prefs.contains("composer/geometry"):
             self.restoreGeometry(prefs.value("composer/geometry"))
         else:
@@ -202,6 +215,20 @@ class Composer(QMainWindow):
         self.jobs.progress.connect(self.progress.setValue)
         self.render(fit=True)
         self.controls()
+
+    def wave_options(self, *_):
+        enabled = self.wave_toggle.isChecked()
+        self.wave_size.setEnabled(enabled)
+        self.timeline.waveform_options(enabled, (70, 92, 138)[self.wave_size.currentIndex()])
+
+    def wave_busy(self):
+        p = self.preview
+        return (self.jobs.busy or p.locked or p.desired is not None
+                or (p.ready and not p.player.channels.backend.is_paused()))
+
+    def clear_waves(self):
+        self.wave_toggle.setChecked(False)
+        self.timeline.waves.clear()
 
     def keyPressEvent(self, event):
         # Text edits handle their own undo before project shortcuts.
@@ -274,7 +301,7 @@ class Composer(QMainWindow):
 
     def render(self, key="", fit=False):
         self.title()
-        self.timeline.set_project(self.project, fit)
+        self.timeline.set_project(self.project, fit, self.issues)
         with QSignalBlocker(self.table):
             self.table.setRowCount(0)
             self.table.setRowCount(len(self.project.clips))
@@ -763,6 +790,9 @@ class Composer(QMainWindow):
             event.ignore()
             return
         prefs = QSettings()
+        self.timeline.waves.shutdown()
+        prefs.setValue("composer/waves", self.wave_toggle.isChecked())
+        prefs.setValue("composer/waveSize", self.wave_size.currentIndex())
         prefs.setValue("composer/geometry", self.saveGeometry())
         for name, splitter in self.splitters.items():
             prefs.setValue("composer/" + name, splitter.saveState())

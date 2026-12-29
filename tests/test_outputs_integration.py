@@ -90,9 +90,24 @@ def test_control(window, qtbot, tmp_path):
         qtbot.waitUntil(lambda: bool(worker.window_state))
         handle = worker.window_state["window_id"]
         assert handle and user.IsWindowVisible(ctypes.c_void_p(handle))
-        worker.submit("get_state", probeFrame=True)
-        wait(qtbot, [worker], lambda s: "bgr" in s)
-        pixel = worker.snapshot["bgr"]
+        # get_state is dropped while another command is pending. Capture
+        # this reply synchronously before the next poll replaces the snapshot.
+        qtbot.waitUntil(lambda: not worker.pending and not worker.queue, timeout=20000)
+        request = worker.serial + 1
+        replies = []
+
+        def capture(op):
+            if op == "get_state" and worker.snapshot["requestId"] == request:
+                replies.append(worker.snapshot)
+
+        worker.changed.connect(capture)
+        try:
+            worker.submit("get_state", probeFrame=True)
+            assert worker.serial == request
+            wait(qtbot, [worker], lambda _: bool(replies))
+        finally:
+            worker.changed.disconnect(capture)
+        pixel = replies[0]["bgr"]
         print("center BGR", pixel)
         assert pixel[index] > 220 and sum(pixel)-pixel[index] < 30
     player.toggle_play_pause()
