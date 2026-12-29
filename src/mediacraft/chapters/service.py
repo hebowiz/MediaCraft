@@ -241,7 +241,7 @@ def _verify_timeline(path: Path, duration: int, timeline: ChapterTimeline | None
 
 @telemetry.trace("chapter.safety", path_arg=0)
 def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int,
-            timeline: ChapterTimeline | None = None, *, cancel=None) -> Snapshot:
+            timeline: ChapterTimeline | None = None, cancel=None) -> Snapshot:
     tools = detect(directory)
     before = identity(path)
     xml = extract(path, tools, before[2], cancel=cancel) if cancel else extract(path, tools, before[2])

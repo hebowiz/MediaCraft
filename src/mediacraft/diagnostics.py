@@ -80,6 +80,18 @@ def system_info():
     return info
 
 
+CLOCKS = ("time-pos","audio-pts","video-frame-info/pts","picture_changes")
+
+
+def picture_change(p):
+    # A fingerprint never leaves this thread. Only the count is recorded.
+    try:
+        frame = p.command("screenshot-raw", "video")
+        return hash(frame["data"][::251])
+    except Exception:
+        return None
+
+
 class Trace:
     def __init__(self, capacity=24000):
         self.start = monotonic()
@@ -99,6 +111,7 @@ class Trace:
         self.p = None
         self.drive = ""
         self.workers = ()
+        self.compare_pictures = False
         self.interval = .15
         self.last = {}
         self.stop_since = {}
@@ -156,7 +169,7 @@ class Trace:
     def snapshot(self):
         with self.lock:
             return dict(events=sorted(self.events,key=lambda e:e["t"]), samples=list(self.samples), lost=dict(self.lost),
-                        utc=self.utc, system=dict(self.info), interval=self.interval)
+                        utc=self.utc, system=dict(self.info), interval=self.interval, compare_pictures=self.compare_pictures)
 
     def detect(self, s):
         last = self.last
@@ -164,7 +177,7 @@ class Trace:
         t = s["t"]
         active = (last and last["generation"] == s["generation"] and s.get("playing") and last.get("playing")
                   and s.get("seek_serial") == last.get("seek_serial") and t-last["t"] < .75)
-        for key in ("time-pos","audio-pts","video-frame-info/pts"):
+        for key in CLOCKS:
             v = s.get(key)
             old = last.get(key)
             if (active and v is not None and old is not None
@@ -189,7 +202,8 @@ class Trace:
                 from mediacraft.diagnostic_resources import Counters
                 counters = Counters()
             slow = 0
-            prior = None
+            prior = image = None
+            changes = 0
             while not self.done.is_set():
                 tick = monotonic()
                 gen,p,gui = self.generation,self.p,self.state
@@ -214,6 +228,14 @@ class Trace:
                 row["playing"] = (row.get("state")=="PLAYING" and not any(row.get(k) for k in
                         ("start_pending","busy","stepping","seeking","eof-reached","switching"))
                         and (row.get("pause") is False or row.get("paused-for-cache") is True))
+                if self.compare_pictures and row["playing"]:
+                    current = picture_change(p)
+                    if current is not None:
+                        changes += current != image
+                        row["picture_changes"] = changes
+                    image = current
+                else:
+                    image = None
                 row["sample_ms"] = round((monotonic()-tick)*1000,3)
                 with self.lock:
                     if gen == self.generation and not self.done.is_set():
@@ -236,9 +258,10 @@ class Session(QObject):
         self.timer = QTimer(self, interval=100)
         self.timer.timeout.connect(self.beat)
 
-    def start(self):
+    def start(self, compare_pictures=False):
         self.stop()
         tr = self.trace = Trace()
+        tr.compare_pictures = compare_pictures
         telemetry.active = tr
         if self.window.composer:
             self.window.composer.diagnostics()
@@ -278,7 +301,7 @@ class Session(QObject):
                      check=c.check,busy=c.busy,ready=b.ready() if tr.p else None,
                      settled=getattr(b,"last_settled",None),chapters_pending=w.chapters.pending,
                      generation_id=c.generation,stepping=w._frame_controller.stepping,
-                     switching=bool(c.request or w.chapters.session),seek_serial=getattr(b,"seek_count",0),
+                     switching=bool(c.request or w.chapters.session or getattr(b,"_selected",{})),seek_serial=getattr(b,"seek_count",0),
                      pip=bool(c.plan and c.plan.inset),mixer=bool(c.plan and c.plan.mixer),
                      worker_count=len(tr.workers),channel_tasks=c.pool.activeThreadCount(),
                      chapter_tasks=w.chapters.pool.activeThreadCount(),preload=w._thumbnail_preload_enabled)
@@ -375,9 +398,8 @@ def summarize(data):
         metrics[k] = sum(max(0,b-a) for a,b in zip(values,values[1:])) if len(values)>1 else None
     keys = FAST+SLOW+" cpu process_cpu disk_busy disk_read disk_response disk_queue gpu_VideoDecode gpu_Copy gpu_3D gpu_memory".split()
     return dict(system=data["system"], utc=data["utc"], lost=data["lost"], loads=list(loads.values()),
-                interval_s=data["interval"], threshold_s=.28, metrics=metrics, issues=sorted(issues),
-                missing=sorted(set(keys)-seen), stalls={k:stats(samples,k) for k in
-                        ("time-pos","audio-pts","video-frame-info/pts")})
+                interval_s=data["interval"], compare_pictures=data["compare_pictures"], threshold_s=.28, metrics=metrics, issues=sorted(issues),
+                missing=sorted(set(keys)-seen), stalls={k:stats(samples,k) for k in CLOCKS})
 
 
 def save_zip(path, data):

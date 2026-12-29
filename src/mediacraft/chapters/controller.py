@@ -133,7 +133,7 @@ class ChapterController(QObject):
                 self.render("MKVを確認中…")
                 directory = self.window._settings.mkvtoolnix_directory()
                 scan = self.scan
-                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND), timeline, cancel=scan),
+                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND), timeline, scan),
                             self.inspected)
         if self.model.items:
             self.panel.highlight(self.current(round(seconds * SECOND)))

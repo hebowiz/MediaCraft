@@ -80,6 +80,7 @@ class MainWindow(QMainWindow):
     def __init__(self, backend: PlayerBackend | None = None, *, preview=None) -> None:
         super().__init__()
         self.preview = preview
+        self.diagnostics_dialog = None
         self.composer = None
         self.outputs = None
         self.setWindowTitle("MediaCraft")
@@ -201,6 +202,8 @@ class MainWindow(QMainWindow):
                 self.outputs.drained.connect(self.close, Qt.ConnectionType.QueuedConnection)
                 self.outputs.shutdown()
             return
+        if self.diagnostics_dialog:
+            self.diagnostics_dialog.close()
         self.channels.reset()
         self.chapters.generation += 1
         self.chapters.scan.set()
@@ -565,6 +568,14 @@ class MainWindow(QMainWindow):
         elif first_added >= 0:
             self.statusBar().showMessage(f"{len(files)}件をプレイリストへ追加しました。", 3000)
 
+    def show_diagnostics(self):
+        if self.diagnostics_dialog is None:
+            from mediacraft.ui.playback_diagnostics import DiagnosticsDialog
+            self.diagnostics_dialog = DiagnosticsDialog(self)
+        self.diagnostics_dialog.showNormal()
+        self.diagnostics_dialog.raise_()
+        self.diagnostics_dialog.activateWindow()
+
     def edit_in_composer(self):
         path = self._controller.current_file
         if not path or path.suffix.lower() != ".mkv":
@@ -696,6 +707,8 @@ class MainWindow(QMainWindow):
         self.shortcut_help_action = QAction("キーボードショートカット...", self)
         self.shortcut_help_action.triggered.connect(self.show_shortcut_help)
         help_menu.addAction(self.shortcut_help_action)
+        if not self.preview:
+            help_menu.addAction("再生診断…", self.show_diagnostics)
 
     def _connect_signals(self) -> None:
         controls = self.control_bar
