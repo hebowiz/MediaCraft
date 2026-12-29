@@ -60,6 +60,10 @@ def main():
                     editor.showNormal()
                 target.raise_()
                 target.activateWindow()
+                if command.startswith(b"edit "):
+                    if not modal:
+                        editor.edit_mkv(json.loads(command[5:]))
+                    continue
                 if command == b"close":
                     if modal or not editor.close():
                         print("cancel", file=sink, flush=True)

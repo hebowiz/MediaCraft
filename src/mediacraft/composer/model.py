@@ -97,6 +97,14 @@ class Clip:
 
 
 @dataclass(frozen=True)
+class EditTarget:
+    source_id: str
+    identity: tuple
+    attachment_hash: str
+    saved_ns: dict
+
+
+@dataclass(frozen=True)
 class Project:
     sources: tuple[Source, ...] = ()
     clips: tuple[Clip, ...] = ()
@@ -104,6 +112,23 @@ class Project:
     default_audio: str = ""
     chapters: tuple[Chapter, ...] = ()
     preview: dict = field(default_factory=dict)
+
+    target: EditTarget | None = None
+
+    def physical(self, clip):
+        return clip.track.start - self.clip(self.main).track.start
+
+    def correction(self, clip):
+        return clip.offset - self.physical(clip)
+
+    def saved_correction(self, clip):
+        values = self.target.saved_ns
+        return values[str(clip.track.uid)] - values[str(self.clip(self.main).track.uid)]
+
+    @property
+    def editing_mkv(self):
+        return bool(self.target and self.main and len(self.sources) == 1
+                    and self.sources[0].source_id == self.target.source_id)
 
     def clip(self, key):
         return next(c for c in self.clips if c.clip_id == key)
@@ -154,9 +179,10 @@ class Project:
         ref = self.clip(key)
         if not ref.enabled or ref.track.kind != "video":
             raise ValueError("採用する映像を選んでください。")
+        shift = self.physical(ref) if self.editing_mkv else ref.offset
         return replace(self, main=key,
                        clips=tuple(replace(c, offset=c.offset - ref.offset) for c in self.clips),
-                       chapters=tuple(replace(c, start_ns=c.start_ns - ref.offset) for c in self.chapters))
+                       chapters=tuple(replace(c, start_ns=c.start_ns - shift) for c in self.chapters))
 
     def move(self, key, offset, grouped):
         clip = self.clip(key)
@@ -213,8 +239,11 @@ class Project:
     def remove(self, clip, whole):
         keep = tuple(c for c in self.clips if c != clip and (not whole or c.source_id != clip.source_id))
         project = self.set_clips(keep)
-        return replace(project, sources=tuple(s for s in self.sources if any(
-            c.source_id == s.source_id for c in keep)))
+        sources = tuple(s for s in self.sources if any(c.source_id == s.source_id for c in keep))
+        target = self.target
+        if target and not any(s.source_id == target.source_id for s in sources):
+            target = None
+        return replace(project, sources=sources, target=target)
 
     def step(self, key, direction, grouped):
         fps = self.clip(self.main).track.fps if self.main else 0

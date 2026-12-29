@@ -1,5 +1,5 @@
 """Versioned project format and crash-safe replacement of project files only."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 import os
@@ -8,7 +8,7 @@ import re
 import tempfile
 
 from mediacraft.chapters.model import Chapter
-from mediacraft.composer.model import Clip, Project, Source, Track
+from mediacraft.composer.model import Clip, EditTarget, Project, Source, Track
 from mediacraft.player.configuration import validate_preview
 
 
@@ -30,9 +30,14 @@ def encode(project, folder):
     clips = [dict(clipId=c.clip_id, sourceId=c.source_id, muxId=c.track.mux_id,
                   offsetNs=str(c.offset), name=c.name, language=c.language, enabled=c.enabled)
              for c in project.clips]
-    return dict(schemaVersion=2, sources=sources, clips=clips, main=project.main,
+    data = dict(schemaVersion=2, sources=sources, clips=clips, main=project.main,
                 defaultAudio=project.default_audio, chapters=markers(project.chapters),
                 preview=project.preview)
+    if target := project.target:
+        data.update(schemaVersion=3, editTarget=dict(
+            sourceId=target.source_id, identity=list(map(str, target.identity)),
+            attachmentHash=target.attachment_hash, savedNs={k: str(v) for k,v in target.saved_ns.items()}))
+    return data
 
 
 def markers(items):
@@ -57,7 +62,7 @@ def read_markers(rows):
 
 
 def decode(data, folder):
-    if data["schemaVersion"] not in (1, 2):
+    if data["schemaVersion"] not in (1, 2, 3) or (data["schemaVersion"] == 3 and "editTarget" not in data):
         raise ValueError("対応していないプロジェクトのバージョンです。")
     sources, clips = {}, {}
     for row in data["sources"]:
@@ -70,7 +75,7 @@ def decode(data, folder):
             require(t.kind in ("video", "audio") and 0 < t.duration < 2**63 and math.isfinite(t.fps)
                     and t.fps >= 0 and type(t.mux_id) is int and t.mux_id >= 0)
         require(isinstance(row["digest"], str) and (row["digest"] or (
-            data["schemaVersion"] == 2 and re.fullmatch("[0-9a-f]{64}", row["sample"])
+            data["schemaVersion"] >= 2 and re.fullmatch("[0-9a-f]{64}", row["sample"])
             and row["fileId"] and all(t.packets == 0 and not t.signature for t in tracks))))
         sources[key] = Source((folder / row["path"]).resolve(), row["size"], integer(row["modifiedNs"]),
                               row["digest"], tracks, read_markers(row["chapters"]), row["warning"], key,
@@ -93,6 +98,15 @@ def decode(data, folder):
         choices = [c.clip_id for c in project.active if c.track.kind == kind]
         require(key in choices if choices else key == "")
     require(not project.main or project.clip(project.main).offset == 0)
+    if data["schemaVersion"] == 3:
+        row = data["editTarget"]
+        source = sources[row["sourceId"]]
+        values = {k: integer(v) for k, v in row["savedNs"].items()}
+        require(values.keys() == {str(t.uid) for t in source.tracks} and len(values) == len(source.tracks))
+        require(all(abs(ns) < 2**63 for ns in values.values()))
+        identity = tuple(integer(x) for x in row["identity"])
+        require(len(identity) == 5 and re.fullmatch("[a-f0-9]{64}", row["attachmentHash"]))
+        project = replace(project, target=EditTarget(source.source_id, identity, row["attachmentHash"], values))
     validate_preview(project.preview)
     return project
 

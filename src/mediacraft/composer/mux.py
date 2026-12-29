@@ -117,7 +117,7 @@ class PacketTimes:
                                  f"差 {(dest-src-self.delta)/MS:+.3f} ms")
 
 
-def scan(path, exe, cancel, *, timing=None, light=False):
+def scan(path, exe, cancel, *, timing=None, light=False, resolve_starts=False):
     info = json.loads(run([exe, "-J", path], cancel))
     rows = [r for r in info["tracks"] if r["type"] in ("audio", "video")]
     if any("AMV4" in r.get("codec", "").upper() for r in rows):
@@ -146,7 +146,9 @@ def scan(path, exe, cancel, *, timing=None, light=False):
         complete = True
         for n, packet in enumerate(media.demux(*streams)):
             check(cancel)
-            if light and ((not pending and n >= 64) or n >= 2048 or consumed >= 8 * 1024**2):
+            if light and ((not pending and n >= 64)
+                          or not resolve_starts and (n >= 2048 or consumed >= 8 * 1024**2)):
+                # PyAV can report the container start for late MKV tracks.
                 complete = False
                 break
             consumed += packet.size
@@ -239,7 +241,7 @@ def sample_hash(path):
     return h.hexdigest()
 
 
-def inspect(path, directory="", cancel=None, *, light=False):
+def inspect(path, directory="", cancel=None, *, light=False, resolve_starts=False):
     cancel = cancel or Event()
     path = Path(path).resolve(strict=True)
     if not path.is_file():
@@ -248,7 +250,7 @@ def inspect(path, directory="", cancel=None, *, light=False):
         raise ValueError("AMV4は専用デコーダーが必要なため、Composerでは使用できません。")
     exe = tools(directory)
     stat = path.stat()
-    tracks, raw, info = scan(path, exe, cancel, light=light)
+    tracks, raw, info = scan(path, exe, cancel, light=light, resolve_starts=resolve_starts)
     warning = ""
     chapters = ()
     if raw or info.get("chapters"):

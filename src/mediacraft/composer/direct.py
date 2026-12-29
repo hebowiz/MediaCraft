@@ -13,6 +13,8 @@ def input_start(project, clip):
     # EDL positions are absolute input PTS. Match the single rounding of
     # --sync in the final export, including a non-integer project shift.
     ref = project.clip(project.main)
+    if project.editing_mkv:
+        return clip.track.start - clip.offset
 
     def sync(c):
         delta = c.offset + project.shift - c.track.start

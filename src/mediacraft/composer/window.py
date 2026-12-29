@@ -7,7 +7,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
     QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSlider, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from mediacraft.chapters.model import SECOND, MS
@@ -89,6 +89,7 @@ class Composer(QMainWindow):
             self.shortcuts[QKeySequence(key)] = action
             action.triggered.connect(fn)
         self.project_menu.addSeparator()
+        self.project_menu.addAction("MKVを再編集…", self.edit_mkv)
         self.project_menu.addAction("詳細解析で素材を追加…", lambda: self.browse(detailed=True))
         self.project_menu.addAction("プレビューを閉じる", lambda: self.preview.dispose(clear=True))
         self.project_menu.addAction("波形キャッシュを削除", self.clear_waves)
@@ -102,7 +103,7 @@ class Composer(QMainWindow):
         self.toolbar, tools = panel()
         layout.addWidget(self.toolbar)
         line(tools, button("＋ 素材を追加", self.browse), button("再リンク…", self.relink),
-             button("素材を削除", lambda: self.remove(True)), button("保存", self.save),
+             button("素材を削除", lambda: self.remove(True)), button("プロジェクト保存…", self.save),
              self.undo_button, None, self.summary, self.refresh_button, self.export_button)
         vertical = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(vertical, 1)
@@ -155,11 +156,40 @@ class Composer(QMainWindow):
         self.group = QCheckBox("素材単位")
         self.group.setChecked(True)
         self.offset = QDoubleSpinBox()
-        self.offset.setDecimals(3)
+        self.offset.setDecimals(6)
         self.offset.setRange(-4e12, 4e12)
         self.offset.setSuffix(" ms")
         self.offset.setKeyboardTracking(False)
-        self.offset.setMinimumWidth(135)
+        self.offset.setFixedWidth(180)
+        self.frame_series = None
+        self.adjust_target = QLabel()
+        self.adjust_target.setTextFormat(Qt.TextFormat.PlainText)
+        self.adjust_target.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.adjust_target.setObjectName("heading")
+        self.timing_info = QLabel()
+        self.timing_info.setFixedWidth(self.fontMetrics().horizontalAdvance('MKV内 −000:00:00.000   →   補正後 −000:00:00.000') + 10)
+        self.kind = QLabel()
+        self.steps = QComboBox()
+        self.steps.addItems(["1 ms", "10 ms", "100 ms", "1000 ms"])
+        self.steps.setCurrentIndex(1)
+        self.fine = QSlider(Qt.Orientation.Horizontal)
+        self.fine.setRange(-1000, 1000)
+        self.fine.setToolTip("現在値から ±1000 ms。離すとつまみが中央に戻ります。")
+        self.fine.setMinimumWidth(95)
+        self.fine.setPageStep(10)
+        self.fine.sliderPressed.connect(self.fine_start)
+        self.fine.valueChanged.connect(self.fine_move)
+        self.fine.sliderReleased.connect(self.fine_end)
+        self.restore_value = button("保存値に戻す", self.restore_offset)
+        self.reset_button = button("リセット", self.reset)
+        self.minus = button("−", lambda: self.nudge(-1))
+        self.plus = button("＋", lambda: self.nudge(1))
+        self.back = button("−1F", lambda: self.step(-1))
+        self.forward = button("＋1F", lambda: self.step(1))
+        for b in (self.back, self.forward):
+            b.setToolTip("基準映像の平均FPSで換算します。VFRでは推定値です。")
+        for b in (self.minus, self.plus):
+            b.setAutoRepeat(True)
         self.offset.valueChanged.connect(self.adjust)
         self.timeline = Timeline()
         self.timeline.setMinimumHeight(132)
@@ -179,11 +209,13 @@ class Composer(QMainWindow):
         self.group.toggled.connect(self.group_changed)
         self.time = QLabel()
         self.time.setObjectName("heading")
-        line(bl, self.group, QLabel("開始"), self.offset,
-             button("−1F（推定）", lambda: self.step(-1)), button("＋1F（推定）", lambda: self.step(1)),
-             button("リセット", self.reset), None, self.time, self.wave_toggle, self.wave_size,
+        info = line(bl, self.group, self.adjust_target, self.timing_info, self.time, self.wave_toggle, self.wave_size,
              button("−", lambda: self.timeline.zoom(.65)), button("＋", lambda: self.timeline.zoom(1.55)),
              button("全体", lambda: self.timeline.zoom(1, True)))
+        for i in (-2, -3):
+            info.itemAt(info.count()+i).widget().setFixedWidth(32)
+        line(bl, self.kind, self.offset, self.minus, self.steps, self.plus, self.fine,
+             self.back, self.forward, self.reset_button, self.restore_value)
         bl.addWidget(self.timeline)
         vertical.setSizes([490, 260])
         self.edit_panels = (self.toolbar, side, lower)
@@ -341,12 +373,39 @@ class Composer(QMainWindow):
     def select(self, *_):
         self.timeline.highlight(self.table.currentRow())
         c = self.current
-        self.offset.setEnabled(bool(c and c.clip_id != self.project.main))
+        p = self.project
+        editing = p.editing_mkv
+        allowed = bool(c and c.clip_id != p.main and not (self.group.isChecked() and p.main
+                       and c.source_id == p.clip(p.main).source_id))
+        for widget in (self.offset, self.fine, self.minus, self.plus, self.back, self.forward,
+                       self.reset_button, self.restore_value):
+            widget.setEnabled(allowed)
+        self.restore_value.setVisible(editing)
+        self.kind.setText("補正" if editing else "開始")
+        self.reset_button.setText("補正をゼロに" if editing else "配置リセット")
+        label = ""
+        if c:
+            label = f"{self.table.currentRow()+1} · {'映像' if c.track.kind == 'video' else '音声'}  {c.name}"
+            if c.clip_id == p.main:
+                label = "基準映像（固定）  " + label
+            elif not allowed:
+                label = "素材単位をオフにして調整  " + label
+        self.adjust_target.setText(self.fontMetrics().elidedText(
+            label, Qt.TextElideMode.ElideRight, max(110, self.adjust_target.width())))
+        self.adjust_target.setToolTip(label)
+        self.timing_info.setVisible(editing)
+        if editing and c:
+            self.timing_info.setText(f"MKV内 {clock(p.physical(c))}   →   補正後 {clock(c.offset)}")
+            self.restore_value.setToolTip(f"保存値 {p.saved_correction(c)/MS:+.6f} ms")
         with QSignalBlocker(self.offset):
-            self.offset.setValue(c.offset / MS if c else 0)
+            self.offset.setValue(self.adjust_value(c)/MS if c else 0)
+
+    def adjust_value(self, clip):
+        return self.project.correction(clip) if self.project.editing_mkv else clip.offset
 
     def group_changed(self, checked):
         self.timeline.grouped = checked
+        self.select()
 
     def change(self, updated, key="", fit=False, remember=True):
         if updated == self.project:
@@ -453,12 +512,57 @@ class Composer(QMainWindow):
 
     def adjust(self, *_):
         c = self.current
-        if c and self.offset.value() != round(c.offset / MS, 3):
-            self.move_clip(c.clip_id, round(self.offset.value() * MS))
+        if c:
+            delta = round(self.offset.value() * MS) - self.adjust_value(c)
+            if delta:
+                self.move_clip(c.clip_id, c.offset + delta)
+
+    def nudge(self, direction):
+        if c := self.current:
+            step = 10**self.steps.currentIndex()
+            self.move_clip(c.clip_id, c.offset + direction * step * MS)
+
+    def fine_start(self):
+        self.drag_base = self.project
+        self.drag_clip = self.current
+        self.drag_group = self.group.isChecked()
+
+    def fine_move(self, value):
+        if self.fine.isSliderDown():
+            c = self.drag_clip
+            updated = self.drag_base.move(c.clip_id, c.offset + value * MS, self.drag_group)
+            self.change(updated, c.clip_id, remember=False)
+        elif c := self.current:
+            self.move_clip(c.clip_id, c.offset + value * MS)
+            self.center_slider()
+
+    def center_slider(self):
+        with QSignalBlocker(self.fine):
+            self.fine.setValue(0)
+
+    def fine_end(self):
+        self.center_slider()
+        if self.project != self.drag_base:
+            self.undo = [*self.undo[-99:], self.drag_base]
+            self.title()
+
+    def restore_offset(self):
+        if c := self.current:
+            self.move_clip(c.clip_id, self.project.physical(c) + self.project.saved_correction(c))
 
     def step(self, count):
-        if self.current:
-            self.attempt(lambda: self.project.step(self.current.clip_id, count, self.group.isChecked()))
+        p, c = self.project, self.current
+        if not c or not p.main or not (fps := p.clip(p.main).track.fps):
+            self.notice("基準映像のフレームレートが不明です。")
+            return
+        group = self.group.isChecked()
+        key = p.main, c.clip_id, fps, group
+        series = self.frame_series
+        start, n = (series[2], series[3]) if series and series[:2] == (key, c.offset) else (c.offset, 0)
+        n += count
+        end = start + round(n * SECOND / fps)
+        self.frame_series = key, end, start, n
+        self.move_clip(c.clip_id, end)
 
     def reset(self):
         if self.current:
@@ -577,6 +681,9 @@ class Composer(QMainWindow):
     def replace_project(self, data, path, issues):
         self.preview.dispose(clear=True)
         self.project = self.saved = data
+        self.frame_series = None
+        if data.editing_mkv:
+            self.group.setChecked(False)
         self.path = path
         self.issues = issues
         self.analysis.clear()
@@ -589,6 +696,22 @@ class Composer(QMainWindow):
     def new(self):
         if self.confirm():
             self.replace_project(Project(), None, {})
+
+    def edit_mkv(self, path=None):
+        from mediacraft.composer.existing import open_mkv
+
+        if self.jobs.busy or self.preview.locked or self.preview.desired:
+            self.notice("処理の完了後にMKVを開いてください。")
+            return
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "MKVを再編集", "", "Matroska (*.mkv)")
+        if not path or not self.confirm():
+            return
+        def ready(data):
+            self.replace_project(data, None, {})
+            self.refresh()
+        self.start("MKVのトラックと再生設定を読み込み中…",
+                   lambda cancel: open_mkv(path, self.directory, cancel), ready)
 
     def open_project(self):
         path, _ = QFileDialog.getOpenFileName(self, "プロジェクトを開く", "", "MediaCraft (*.mcproj)")

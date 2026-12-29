@@ -47,7 +47,7 @@ class ComposerProcess(QProcess):
         env.insert("PYTHONUTF8", "1")
         self.setProcessEnvironment(env)
 
-    def activate(self):
+    def activate(self, path=None):
         if self.state() == QProcess.ProcessState.NotRunning:
             self.ready = False
             args = (["--mediacraft-composer"] if getattr(sys, "frozen", False)
@@ -55,6 +55,8 @@ class ComposerProcess(QProcess):
             self.start(sys.executable, [*args, "--managed", self.player._settings.mkvtoolnix_directory()])
         else:
             self.write(b"raise\n")
+        if path:
+            self.write(b"edit " + json.dumps(str(path)).encode() + b"\n")
 
     def request_close(self):
         if self.state() == QProcess.ProcessState.NotRunning:

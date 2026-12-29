@@ -564,11 +564,21 @@ class MainWindow(QMainWindow):
         elif first_added >= 0:
             self.statusBar().showMessage(f"{len(files)}件をプレイリストへ追加しました。", 3000)
 
-    def open_composer(self):
+    def edit_in_composer(self):
+        path = self._controller.current_file
+        if not path or path.suffix.lower() != ".mkv":
+            self._show_toast("再編集するMKVを開いてください。")
+            return
+        if self.chapters.session or self.chapters.model.dirty:
+            self._show_toast("チャプターを保存または破棄してから開いてください。")
+            return
+        self.open_composer(path=path)
+
+    def open_composer(self, *, path=None):
         if self.composer is None:
             from mediacraft.composer.session import ComposerProcess
             self.composer = ComposerProcess(self)
-        self.composer.activate()
+        self.composer.activate(path)
 
     def _create_menu(self) -> None:
         file_menu = self.menuBar().addMenu("ファイル")
@@ -581,6 +591,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(add_folder_action)
         if self.preview is None:
             file_menu.addAction("メディアコンポーザー…", self.open_composer)
+            file_menu.addAction("コンポーザーで編集…", self.edit_in_composer)
         else:
             open_action.setVisible(False)
             add_folder_action.setVisible(False)
