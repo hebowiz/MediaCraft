@@ -44,9 +44,20 @@ def test_timed_input(player, qtbot, tmp_path):
         wait(lambda: b.settled_position() == pytest.approx(1.04))
         b.frame_step(-1)
         wait(lambda: b.settled_position() == pytest.approx(1))
+    plan = replace(orig, timing=tuple((t.index, 10*MS if t.id == 2 else 0)
+                                     for t in orig.tracks if t.selectable))
+    ctrl.change(plan)
+    wait(ctrl.available)
+    revised = replace(plan, reference=plan.inset.track)
+    ctrl.change(revised)
+    wait(ctrl.available)
+    assert ctrl.plan == revised, window.statusBar().currentMessage()
+    assert b.settled_position() == pytest.approx(.95)
+    assert revised.delay(plan.reference) == -10*MS
     ctrl.change(orig)
     wait(lambda: ctrl.available())
     assert ctrl.plan == orig and not warnings
+    wait(lambda: not window.chapters.pending and not window.chapters.pool.activeThreadCount())
 
 
 def test_single_automatic(player, qtbot, tmp_path):
@@ -73,3 +84,6 @@ def test_single_automatic(player, qtbot, tmp_path):
     b.seek_absolute(3)
     qtbot.waitUntil(lambda: b.settled_position() == 3)
     assert not warnings
+    qtbot.waitUntil(lambda: not w.chapters.pending and not w.chapters.pool.activeThreadCount(), timeout=10000)
+    w._reset_media_view()
+    qtbot.waitUntil(b.media_released)

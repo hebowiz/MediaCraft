@@ -341,7 +341,13 @@ def audio_graph(plan, anchor_seconds=None):
     filters, outputs = [], []
     sounds = plan.choices("audio")
     # Padding from zero on every seek is expensive on hour-long recordings.
-    pad = ":first_pts=0" if len({t.start for t in sounds}) > 1 else ""
+    staggered = len({t.start for t in sounds}) > 1
+    if staggered and anchor_seconds is None:
+        anchor_seconds = plan.offset
+    # libswresample's default threshold can swallow a 1 ms offset.
+    # Keep sub-ms Matroska timestamp rounding out of hard compensation.
+    precision = ":min_comp=0.0009:min_hard_comp=0.0009" if staggered else ""
+    pad = ""
     for t, strip in zip(sounds, plan.mixer, strict=True):
         if anchor_seconds is not None:
             # swresample first_pts counts input samples, before conversion to 48 kHz.
@@ -358,7 +364,7 @@ def audio_graph(plan, anchor_seconds=None):
         label = f"[mix{t.id}]"
         outputs.append(label)
         filters.append(
-            f"[aid{t.id}]aresample=48000:async=1{pad},"
+            f"[aid{t.id}]aresample=48000:async=1{precision}{pad},"
             f"aformat=sample_fmts=fltp:channel_layouts={'mono' if mono else 'stereo'},"
             f"pan=stereo|{pan}{label}")
     filters.append("".join(outputs) + f"amix=inputs={len(outputs)}:duration=longest:normalize=0,"
@@ -366,5 +372,5 @@ def audio_graph(plan, anchor_seconds=None):
     return ";".join(filters)
 
 
-def graph(plan):
-    return ";".join(filter(None, (audio_graph(plan), video_graph(plan))))
+def graph(plan, anchor_seconds=None):
+    return ";".join(filter(None, (audio_graph(plan, anchor_seconds), video_graph(plan))))

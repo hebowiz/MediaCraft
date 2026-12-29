@@ -15,6 +15,7 @@ class PlayerRelease(SaveSession):
         self.ctrl = self.window.channels
         self.original = self.ctrl.package
         self.granted = False
+        self.cancelled = False
 
     def prepare(self, directory):
         self._prepared(self.original)
@@ -25,10 +26,14 @@ class PlayerRelease(SaveSession):
 
     def released(self):
         self.granted = True
-        self.process.reply("")
+        if self.cancelled:
+            self.returned(self.original.identity)
+        else:
+            self.process.reply("")
 
     def returned(self, identity):
         if not self.granted:
+            self.cancelled = True
             return
         self.granted = False
         plan = self.channels or self.ctrl.single
@@ -78,8 +83,6 @@ class PlayerRelease(SaveSession):
         self.process.release = None
         self.chapters.session = None
         self.window.set_chapter_busy(False)
-        if self.granted or not self.result and self.restore_error:
-            self.window.statusBar().showMessage(self.restore_error or "保存を中止しました。", 10000)
         if isinstance(self.result, Exception) or self.restore_error:
             message = self.restore_error or str(self.result)
             self.process.reply(message)

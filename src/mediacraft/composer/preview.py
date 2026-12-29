@@ -68,7 +68,14 @@ class PreviewBackend(MpvBackend):
         super().load(path, autoplay=autoplay)
 
     def _shifted_graph(self, plan, project):
-        filters = ";".join(filter(None, (audio_graph(plan, self.anchor), video_graph(plan))))
+        audio = audio_graph(plan, self.anchor)
+        if project.editing_mkv and not plan.mixer and plan.audio and plan.audio.sample_rate:
+            # Keep the original layout of a solo track. A small offset can
+            # then change in place without re-opening an EDL per button click.
+            sample = round(self.anchor * plan.audio.sample_rate)
+            audio = (f"[aid{plan.audio.id}]aresample=async=1:min_comp=0.0009:"
+                     f"min_hard_comp=0.0009:first_pts={sample}[ao]")
+        filters = ";".join(filter(None, (audio, video_graph(plan))))
         shifts = self.direct.shifts(project)
         for t in plan.tracks:
             ns = shifts[t.index]
@@ -99,7 +106,8 @@ class PreviewBackend(MpvBackend):
         return super().chapters()
 
     def _anchor_audio(self, target):
-        if self.direct and self._plan and self._plan.mixer and not self.anchor <= target < self.anchor + 8:
+        if (self.direct and self._plan and (self._plan.mixer or self.direct.project.editing_mkv)
+                and not self.anchor <= target < self.anchor + 8):
             self.anchor = max(0, int(target) - 1)
             self._perform("音声の同期に失敗しました",
                           lambda p: setattr(p, "lavfi_complex", self._channel_graph(self._plan)))

@@ -32,6 +32,10 @@ def segment(project, clip):
 
 def timeline(project, keys):
     # One independent time transform per clip, even on the same input file.
+    # With two video inputs from one MKV the last selected video stream
+    # drives mpv's seek. A late camera must not advance the reference clock.
+    if project.editing_mkv and sum(project.clip(k).track.kind == "video" for k in keys) > 1:
+        keys = [k for k in keys if k != project.main] + [project.main]
     return "edl://" + ";!new_stream;".join(segment(project, project.clip(k)) for k in keys)
 
 
@@ -58,7 +62,8 @@ class Direct:
             key = self.ids[i]
             clip = self.base.clip(key)
             if (abs(delta) > 250 * MS or delta > 0 and clip.offset < 0
-                    or delta and not plan.mixer and plan.audio and plan.audio.index == i):
+                    or delta and not plan.mixer and plan.audio and plan.audio.index == i
+                    and not (project.editing_mkv and plan.audio.sample_rate)):
                 return False
         return True
 

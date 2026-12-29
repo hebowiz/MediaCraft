@@ -61,6 +61,7 @@ class MpvBackend(PlayerBackend):
             raise BackendError(f"libmpvの初期化に失敗しました: {exc}") from exc
 
     def load(self, path: Path, *, autoplay: bool = True) -> None:
+        self._audio_anchor = None
         self._path = path
         self._timed = None
         player = self._require_player()
@@ -154,7 +155,7 @@ class MpvBackend(PlayerBackend):
 
     def _channel_graph(self, plan):
         from mediacraft.player.channels import graph
-        return graph(plan)
+        return graph(plan, self._audio_anchor if self._timed else None)
 
     def _check_tracks(self, plan):
         from mediacraft.player.channels import identify
@@ -182,12 +183,13 @@ class MpvBackend(PlayerBackend):
                 elif not self._check_tracks(plan):
                     raise BackendError("元のトラックを確認できません。")
                 self._timed = timed
+                self._audio_anchor = None
                 return
             time.sleep(.01)
         raise BackendError("時間補正用の映像を開けません。")
 
     def apply_channels(self, plan):
-        from mediacraft.player.timing import TimedInput
+        from mediacraft.player.timing import TimedInput, reference_frame
 
         p = self._require_player()
         previous = self._plan
@@ -201,12 +203,13 @@ class MpvBackend(PlayerBackend):
         timed = proposed if any(proposed.delays.values()) else None
         pos, paused = p.time_pos or 0, p.pause
         original_pos = pos
-        if old and timed and old.delays == timed.delays:
+        rebasing = previous and plan.reference != previous.reference
+        if rebasing:
+            pos = reference_frame(self._path, plan, pos - previous.delay(plan.reference) / 1e9)
+        if old and timed and old.delays == timed.delays and not rebasing:
             self._configure(old.render(plan), old.render(previous))
         else:
             try:
-                if previous and plan.reference != previous.reference:
-                    pos -= previous.delay(plan.reference) / 1e9
                 self._switch_input(plan, timed)
                 self._configure(timed.render(plan) if timed else plan, None, pos)
             except Exception:
@@ -261,7 +264,7 @@ class MpvBackend(PlayerBackend):
                         if t} if target else set()
             if target and target.inset:
                 expected.add(("video", target.inset.track.id))
-            if "[ao]" in filters:
+            if "[ao]" in filters and target and target.mixer:
                 expected.update(("audio", t.id) for t in target.choices("audio"))
             deadline = time.monotonic() + 5
             selected = set()
@@ -426,6 +429,14 @@ class MpvBackend(PlayerBackend):
         )
 
     def seek_absolute(self, seconds: float) -> None:
+        if self._timed and self._plan and self._plan.mixer:
+            target = self._absolute(seconds)
+            anchor = self._audio_anchor if self._audio_anchor is not None else self._plan.offset
+            if not anchor <= target < anchor + 8:
+                # Limit first_pts padding on long MKVs, as in Composer.
+                self._audio_anchor = max(self._plan.offset, int(target) - 1)
+                filters = self._channel_graph(self._timed.render(self._plan))
+                self._perform("音声の同期に失敗しました", lambda p: setattr(p, "lavfi_complex", filters))
         logger.debug("exact seek target=%s restart=%s", self._absolute(seconds), self._restarts)
         self._seek(self._absolute(seconds), "absolute")
 
