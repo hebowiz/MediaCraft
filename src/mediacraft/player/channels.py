@@ -30,6 +30,7 @@ class MediaTrack:
     start: int = 0
     end: int = 0
     number: int = 0
+    sample_rate: int = 0
     presentation: tuple[float, ...] = field(default=(), repr=False, compare=False)
 
     @property
@@ -55,7 +56,7 @@ def identify(rows):
             bool(r.get("selected")), allowed, r.get("demux-w", 0), r.get("demux-h", 0),
             r.get("demux-par") or 1, r.get("demux-fps") or 0,
             r.get("demux-channel-count", 0), r.get("demux-channels", ""), r.get("demux-rotation", 0),
-            number=r.get("src-id", 0)))
+            number=r.get("src-id", 0), sample_rate=r.get("demux-samplerate") or 0))
     return tuple(tracks)
 
 
@@ -326,7 +327,7 @@ def video_graph(plan):
     return ";".join(filters)
 
 
-def audio_graph(plan, first_pts=None):
+def audio_graph(plan, anchor_seconds=None):
     if not plan.mixer:
         return ""
     soloing = any(s.solo and s.enabled for s in plan.mixer)
@@ -334,9 +335,12 @@ def audio_graph(plan, first_pts=None):
     sounds = plan.choices("audio")
     # Padding from zero on every seek is expensive on hour-long recordings.
     pad = ":first_pts=0" if len({t.start for t in sounds}) > 1 else ""
-    if first_pts is not None:
-        pad = f":first_pts={first_pts}"
     for t, strip in zip(sounds, plan.mixer, strict=True):
+        if anchor_seconds is not None:
+            # swresample first_pts counts input samples, before conversion to 48 kHz.
+            if anchor_seconds and not t.sample_rate:
+                raise ValueError("音声のサンプリング周波数を確認できません。")
+            pad = f":first_pts={round(anchor_seconds * t.sample_rate)}"
         mono = t.channels == 1
         if mono:
             left, right = strip.mono_levels(soloing)

@@ -68,7 +68,7 @@ class PreviewBackend(MpvBackend):
         super().load(path, autoplay=autoplay)
 
     def _shifted_graph(self, plan, project):
-        filters = ";".join(filter(None, (audio_graph(plan, self.anchor * 48000), video_graph(plan))))
+        filters = ";".join(filter(None, (audio_graph(plan, self.anchor), video_graph(plan))))
         shifts = self.direct.shifts(project)
         for t in plan.tracks:
             ns = shifts[t.index]
@@ -140,6 +140,7 @@ class PreviewBackend(MpvBackend):
                     raise TimeoutError("微調整後のシークが完了しません。")
             return plan
         direct.base = project
+        plan = replace(plan, preroll=.08)
         filters = self._shifted_graph(plan, project)
         p.pause = True
         self._guard.reset()
@@ -357,7 +358,7 @@ class PreviewPane(QWidget):
     def compare(self):
         ctrl = self.player.channels
         if self.locked or ctrl.busy or ctrl.request or self.player._frame_controller.stepping:
-            self.update_timer.start()
+            self.update_timer.start(45)
             return
         project, plan = self.desired, ctrl.plan
         pos = ctrl.backend.settled_position()
@@ -421,7 +422,7 @@ class PreviewPane(QWidget):
             if monotonic() > self.adjust_deadline:
                 self.fail("基準映像の位置を確認できません。プレビューを更新してください。")
                 return
-            self.update_timer.start()
+            self.update_timer.start(45)
             return
         try:
             for source in project.sources:
@@ -527,7 +528,7 @@ class PreviewPane(QWidget):
             self.position.emit(seconds)
 
     def seek(self, seconds):
-        if self.locked or self.adjusting or self.decoding:
+        if self.locked or self.desired is not None:
             self.pending_seek = seconds
         elif self.ready:
             self.player._controller.seek_absolute(seconds)

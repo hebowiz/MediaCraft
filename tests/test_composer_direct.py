@@ -229,3 +229,42 @@ def test_audio_timing(tmp_path, monkeypatch):
     finally:
         engine.terminate()
         direct.cleanup()
+
+def test_live_and_switch(editor, qtbot, tmp_path, monkeypatch):
+    w = editor
+    p = cameras(tmp_path)
+    w.replace_project(p, None, {})
+    monkeypatch.setattr(mux, "generate", lambda *a, **kw: pytest.fail("unexpected remux"))
+    monkeypatch.setattr(mux, "digest", lambda *a: pytest.fail("unexpected full hash"))
+    w.refresh()
+    pane = w.preview
+    def wait(fn):
+        qtbot.waitUntil(fn, timeout=15000)
+    wait(lambda: not pane.locked)
+    assert pane.ready, w.status.text()
+    ctrl = pane.player.channels
+    backend = ctrl.backend
+    backend._player.mute = True
+    w.seek(2*SECOND)
+    wait(lambda: backend.settled_position() == 2)
+    player = pane.player._controller
+    player.toggle_play_pause()
+    wait(lambda: backend.position() > 2.1)
+    w.table.selectRow(2)
+    serial = backend._requested_id
+    w.offset.stepUp()
+    assert w.project.clips[2].offset == w.project.clips[3].offset == MS
+    wait(lambda: pane.desired is None)
+    assert pane.ready and not backend.is_paused(), w.status.text()
+    assert backend._requested_id == serial
+    player.toggle_play_pause()
+    wait(backend.is_paused)
+    w.reset()
+    wait(lambda: pane.desired is None)
+    assert w.project.clips[2].offset == 0 and pane.ready
+    w.reference()
+    wait(lambda: not pane.locked)
+    assert pane.ready and w.project.main == p.clips[2].clip_id, w.status.text()
+    assert pane.cache.ids[ctrl.plan.reference.index] == w.project.main
+    w.new()
+    wait(lambda: not pane.retired and backend.media_released())

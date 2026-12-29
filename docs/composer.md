@@ -1,6 +1,6 @@
 # Phase 4　メディアコンポーザーと手動同期
 
-編集後に単独再生できるMKVを作る手順は[Phase 5のMKV出力](composer-export.md)を参照。
+以下はPhase 4～4.1当時の記録。現行の操作と制約は[直接参照プレビューと位置合わせ](composer-performance.md)を参照。編集後に単独再生できるMKVを作る手順は[Phase 5のMKV出力](composer-export.md)を参照。
 
 開発開始時の `main` と `origin/main` はともに `a9c5aabbb4e1894d7746380df1482e826b55178f`。作業ツリーに変更はなく、[直前のCI](https://github.com/hebowiz/MediaCraft/actions/runs/52199648591) は成功していた。
 

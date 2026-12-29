@@ -81,6 +81,8 @@ class Direct:
                 raise ValueError(f"{clip.name} の入力トラックの対応を確認できません。")
             tracks.append(replace(track, index=i, title=clip.name, language=clip.language,
                                   default=key in (project.main, project.default_audio),
+                                  sample_rate=track.sample_rate or stream.sample_rate,
                                   start=clip.offset, end=clip.end))
-        base = Plan(tuple(tracks), 0, None, None, None, preroll=.08)
+        preroll = max(.08, max(self.shifts(project).values()) / SECOND)
+        base = Plan(tuple(tracks), 0, None, None, None, preroll=preroll)
         return configuration.apply(base, self.ids, project.preview, project.main, project.default_audio)

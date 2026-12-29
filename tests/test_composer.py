@@ -267,3 +267,8 @@ def test_verify_reports_individual_values_and_mapping(edit, caplog):
                   edit.main, edit.sources[0].source_id, "in(mux,index,uid)", "out(slot,mux,index,uid)"):
         assert field in caplog.text
     assert "dont_normalize_parameter_sets" not in mux.arguments(edit, edit.sources[0].path.parent)
+    caplog.clear()
+    with pytest.raises(ValueError, match="出力トラック数"):
+        mux.verify(edit, rows[:-1])
+    assert f"期待 {len(rows)}、実測 {len(rows)-1}" in caplog.text
+    assert edit.active[-1].clip_id in caplog.text and "out(slot,mux,index,uid)" in caplog.text

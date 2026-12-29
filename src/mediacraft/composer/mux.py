@@ -361,7 +361,12 @@ def language_key(tag, aliases):
 def verify(project, output, aliases=None):
     logger = logging.getLogger(__name__)
     if len(project.active) != len(output):
-        raise ValueError(f"出力トラック数が一致しません。期待 {len(project.active)}、実測 {len(output)}")
+        message = f"出力トラック数が一致しません。期待 {len(project.active)}、実測 {len(output)}"
+        logger.error("%s in(sourceId,clipId,mux,index,uid)=%r out(slot,mux,index,uid)=%r",
+                     message, [(c.source_id, c.clip_id, c.track.mux_id, c.track.index, c.track.uid)
+                               for c in project.active],
+                     [(i, t.mux_id, t.index, t.uid) for i, t in enumerate(output)])
+        raise ValueError(message)
     mapping, errors = [], []
     seen = set()
     for slot, (c, actual) in enumerate(zip(project.active, output, strict=True)):

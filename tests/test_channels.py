@@ -157,3 +157,15 @@ def test_disconnect_keeps_preroll_until_position_verified():
     backend.apply_channels(target)
     assert observed == [(target.preroll, ("seek", 2., "absolute", "exact"))]
     assert backend._player.hr_seek_demuxer_offset == 0
+
+def test_seek_anchor_uses_each_input_sample_rate():
+    from mediacraft.player.channels import audio_graph
+
+    plan = sample()
+    v, a, w, b = plan.tracks
+    plan = replace(plan, tracks=(v, replace(a, sample_rate=44100), w, replace(b, sample_rate=48000)),
+                   mixer=(Strip(True), Strip(True)))
+    filters = audio_graph(plan, anchor_seconds=5519)
+    assert f"[aid1]aresample=48000:async=1:first_pts={5519 * 44100}," in filters
+    assert f"[aid7]aresample=48000:async=1:first_pts={5519 * 48000}," in filters
+    assert "first_pts" not in graph(plan)

@@ -159,7 +159,7 @@ class Composer(QMainWindow):
         self.offset.setSuffix(" ms")
         self.offset.setKeyboardTracking(False)
         self.offset.setMinimumWidth(135)
-        self.offset.editingFinished.connect(self.adjust)
+        self.offset.valueChanged.connect(self.adjust)
         self.timeline = Timeline()
         self.timeline.setMinimumHeight(132)
         self.timeline.selected.connect(self.table.selectRow)
@@ -315,7 +315,8 @@ class Composer(QMainWindow):
         self.timeline.highlight(self.table.currentRow())
         c = self.current
         self.offset.setEnabled(bool(c and c.clip_id != self.project.main))
-        self.offset.setValue(c.offset / MS if c else 0)
+        with QSignalBlocker(self.offset):
+            self.offset.setValue(c.offset / MS if c else 0)
 
     def group_changed(self, checked):
         self.timeline.grouped = checked
@@ -380,7 +381,10 @@ class Composer(QMainWindow):
             old = self.project.main
             self.attempt(lambda: self.project.rebase(self.current.clip_id))
             if old != self.project.main:
-                self.position((self.timeline.cursor_ns - shift) / SECOND)
+                ns = self.timeline.cursor_ns - shift
+                self.position(ns / SECOND)
+                if self.preview.locked:
+                    self.preview.pending_seek = min(max(0, ns), max(0, self.project.duration - MS)) / SECOND
 
     def default_audio(self):
         c = self.current
@@ -420,7 +424,7 @@ class Composer(QMainWindow):
         if self.preview.desired:
             self.preview.revise(self.project)
 
-    def adjust(self):
+    def adjust(self, *_):
         c = self.current
         if c and self.offset.value() != round(c.offset / MS, 3):
             self.move_clip(c.clip_id, round(self.offset.value() * MS))
@@ -520,6 +524,7 @@ class Composer(QMainWindow):
         directory = self.directory
         def accept(new):
             self.issues.pop(old.source_id, None)
+            self.analysis.pop(old.source_id, None)
             self.change(replace(self.project, sources=tuple(new if s == old else s for s in self.project.sources)))
             self.render()
         self.start("再リンク先の内容を照合中…",
@@ -566,12 +571,13 @@ class Composer(QMainWindow):
     def read(self, path):
         if not self.confirm():
             return
+        directory = self.directory
         def load(cancel):
             data = project.load(path)
             issues = {}
             for s in data.sources:
                 try:
-                    mux.confirm_source(s, self.directory, cancel)
+                    mux.confirm_source(s, directory, cancel)
                 except (OSError, ValueError) as exc:
                     issues[s.source_id] = str(exc)
             return data, path, issues
@@ -633,7 +639,8 @@ class Composer(QMainWindow):
         try:
             mux.validate(p)
             if any(not p.source(c.source_id).digest for c in p.active):
-                self.start("出力前の詳細解析中…", lambda cancel: mux.detailed_project(p, self.directory, cancel),
+                directory = self.directory
+                self.start("出力前の詳細解析中…", lambda cancel: mux.detailed_project(p, directory, cancel),
                            self.accept_details)
                 return
             suggested = self.path.with_suffix(".mkv") if self.path else Path("出力.mkv")
