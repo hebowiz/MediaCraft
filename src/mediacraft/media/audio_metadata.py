@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -175,6 +176,7 @@ class AudioMetadataTask(QRunnable):
     def cancel(self) -> None:
         self._cancelled.set()
 
+    @telemetry.trace("audio.metadata")
     def run(self) -> None:
         FFmpegError = load_av().error.FFmpegError
 

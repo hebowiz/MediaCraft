@@ -1,4 +1,5 @@
 """Single cancellable worker for visible waveform tiles. No Qt access on the worker."""
+from mediacraft import telemetry
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import logging
@@ -28,6 +29,7 @@ def changed_sources(audio, failed):
     return errors
 
 
+@telemetry.trace("composer.wave")
 def load(cache, audio, requests, cancel):
     """Read up to 64 hits or generate one tile, then yield to the latest viewport."""
     result = {}

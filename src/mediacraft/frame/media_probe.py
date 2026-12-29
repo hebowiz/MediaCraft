@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 import statistics
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
@@ -37,6 +38,7 @@ class ProbeTask(QRunnable):
         self.path = path
         self.signals = ProbeSignals()
 
+    @telemetry.trace("frame.probe")
     def run(self) -> None:
         av = load_av()
         FFmpegError = av.error.FFmpegError

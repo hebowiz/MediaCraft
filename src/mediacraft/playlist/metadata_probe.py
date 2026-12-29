@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from mediacraft.media.av_loader import load_av
@@ -15,6 +16,7 @@ class DurationProbeTask(QRunnable):
         self.path = path
         self.signals = DurationProbeSignals()
 
+    @telemetry.trace("playlist.metadata")
     def run(self) -> None:
         av = load_av()
         FFmpegError = av.error.FFmpegError

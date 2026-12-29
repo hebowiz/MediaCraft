@@ -1,5 +1,6 @@
 """Run the editor and its one embedded player in an isolated process."""
 import json
+from mediacraft import telemetry
 from pathlib import Path
 import sys
 from threading import Event
@@ -73,10 +74,24 @@ class ComposerProcess(QProcess):
         elif self.release:
             self.release.returned(())
 
+    def diagnostics(self):
+        if self.ready and self.state() == QProcess.ProcessState.Running:
+            origin = telemetry.active.start if telemetry.active else 0
+            self.write(f"diagnostics {origin}\n".encode())
+
     def receive(self):
         while self.canReadLine():
             msg = bytes(self.readLine()).strip()
-            if msg.startswith(b"release "):
+            if msg.startswith(b"trace "):
+                tr = telemetry.active
+                if tr:
+                    origin, rows = json.loads(msg[6:])
+                    if origin == tr.start:
+                        with tr.lock:
+                            for row in rows:
+                                row.update(generation=tr.generation, process="composer")
+                                tr.append("events", row)
+            elif msg.startswith(b"release "):
                 from mediacraft.composer.bridge import release_player
                 release_player(self, msg[8:])
             elif msg.startswith(b"return ") and self.release:
@@ -85,6 +100,8 @@ class ComposerProcess(QProcess):
                 self.closing = False
             elif msg == b"ready":
                 self.ready = True
+                if telemetry.active:
+                    self.diagnostics()
             elif msg.startswith(b"open ") and not self.closing:
                 try:
                     path = Path(json.loads(msg[5:]))

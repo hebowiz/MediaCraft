@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -62,6 +63,7 @@ class PlaylistController(QObject):
     def repeat_mode(self) -> RepeatMode:
         return self._repeat_mode
 
+    @telemetry.trace("playlist.add")
     def add_files(self, paths: list[str | Path]) -> int:
         existing = {entry.path for entry in self._entries}
         first_added = -1
@@ -127,6 +129,7 @@ class PlaylistController(QObject):
         self._emit_playlist()
         self.current_index_changed.emit(self._current_index)
 
+    @telemetry.trace("playlist.play")
     def request_play(self, index: int) -> bool:
         if not 0 <= index < len(self._entries):
             return False

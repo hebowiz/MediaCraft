@@ -1,5 +1,6 @@
 """MKV inspection and editing. Run on the chapter worker, never on the GUI thread."""
 
+from mediacraft import telemetry
 import ctypes
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -181,6 +182,7 @@ def _structure(path: Path, length: int) -> tuple[bool, bool]:
         return bool(chapters), bool(tags)
 
 
+@telemetry.trace("chapter.extract", path_arg=0)
 def extract(path: Path, tools: Tools, length: int) -> bytes:
     expected = _structure(path, length)
     with TemporaryDirectory() as temp:
@@ -225,6 +227,7 @@ def _verify_timeline(path: Path, duration: int, timeline: ChapterTimeline | None
     raise ValueError("MKVの時刻原点または総時間を確認できません。")
 
 
+@telemetry.trace("chapter.safety", path_arg=0)
 def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int,
             timeline: ChapterTimeline | None = None) -> Snapshot:
     tools = detect(directory)

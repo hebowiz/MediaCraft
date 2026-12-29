@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 import importlib
 import logging
 import os
@@ -60,11 +61,13 @@ class MpvBackend(PlayerBackend):
         except Exception as exc:
             raise BackendError(f"libmpvの初期化に失敗しました: {exc}") from exc
 
+    @telemetry.trace("mpv.loadfile", path_arg=1)
     def load(self, path: Path, *, autoplay: bool = True) -> None:
         self._audio_anchor = None
         self._path = path
         self._timed = None
         player = self._require_player()
+        self.last_settled = None
         self._guard.reset()
         self._selected.clear()
         try:
@@ -90,6 +93,7 @@ class MpvBackend(PlayerBackend):
                 entries = getattr(player, "playlist", None) or ()
                 if len(entries) == 1:
                     self._requested_id = entries[0].get("id")
+            telemetry.event("load.dispatched", entry=self._requested_id)
             self._untracked_load = self._requested_id is None
             # mpv may set pause at EOF while replacing the previous file.
             player.pause = not autoplay
@@ -101,20 +105,28 @@ class MpvBackend(PlayerBackend):
         ids = self._mpv_module.MpvEventID
         if event.event_id.value == ids.START_FILE:
             self._starting_id = event.data.playlist_entry_id
+            telemetry.event("START_FILE", entry=self._starting_id)
         elif event.event_id.value == ids.FILE_LOADED:
             self._loaded_id = self._starting_id
+            telemetry.event("FILE_LOADED", entry=self._loaded_id)
         elif event.event_id.value == ids.CLIENT_MESSAGE:
             args = event.data.args
             if len(args) == 2 and args[0] == SeekGuard.MARKER.encode():
                 self._guard.marker(args[1])
         elif event.event_id.value == ids.SEEK:
+            telemetry.event("SEEK", entry=self._starting_id)
+            self.last_settled = None
             self._guard.seeking()
             self.seek_count += 1
         elif event.event_id.value == ids.PLAYBACK_RESTART:
+            telemetry.event("PLAYBACK_RESTART", entry=self._starting_id)
             self._guard.restarted()
             self._restarts += 1
             logger.debug("mpv playback-restart #%s", self._restarts)
         elif event.event_id.value == ids.END_FILE:
+            if telemetry.active:
+                telemetry.event("END_FILE", entry=event.data.playlist_entry_id,
+                                reason=event.data.reason, error=event.data.error)
             self._loaded_id = None
 
     def media_released(self) -> bool:
@@ -123,6 +135,7 @@ class MpvBackend(PlayerBackend):
     def package_info(self):
         return MpvBackend.channel_info(self, force=True)
 
+    @telemetry.trace("track.list")
     def channel_info(self, *, force=False):
         if not self.ready() or self._untracked_load:
             return None
@@ -153,6 +166,7 @@ class MpvBackend(PlayerBackend):
             pass
         return None
 
+    @telemetry.trace("graph")
     def _channel_graph(self, plan):
         from mediacraft.player.channels import graph
         return graph(plan, self._audio_anchor if self._timed else None)
@@ -175,6 +189,7 @@ class MpvBackend(PlayerBackend):
         entry = p.command("loadfile", path, "replace", -1,
                           "demuxer-seekable-cache=yes,demuxer-max-back-bytes=8388608")
         self._requested_id = entry["playlist_entry_id"]
+        telemetry.event("load.dispatched", entry=self._requested_id)
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             if self.ready() and not p.seeking and p.time_pos is not None:
@@ -188,6 +203,7 @@ class MpvBackend(PlayerBackend):
             time.sleep(.01)
         raise BackendError("時間補正用の映像を開けません。")
 
+    @telemetry.trace("channels.apply")
     def apply_channels(self, plan):
         from mediacraft.player.timing import TimedInput, reference_frame
 
@@ -330,6 +346,7 @@ class MpvBackend(PlayerBackend):
             return False
 
     def settled_position(self) -> float | None:
+        self.last_settled = None
         try:
             if self.ready() and self._player.seeking is False:
                 p = self._player
@@ -348,7 +365,8 @@ class MpvBackend(PlayerBackend):
                     self._guard.reset()
                     if logger.isEnabledFor(logging.DEBUG):
                         logger.debug("settled PTS=%s seeking=false restart=%s", value, self._restarts)
-                    return self._relative(float(value))
+                    self.last_settled = self._relative(float(value))
+                    return self.last_settled
         except Exception:
             pass
         return None
@@ -587,5 +605,11 @@ class MpvBackend(PlayerBackend):
 
     @staticmethod
     def _log_message(level: str, component: str, message: str) -> None:
+        if telemetry.active and level in ("warn", "error", "fatal"):
+            # Classify messages without forwarding tags, paths or network URLs.
+            topic = next((k for k in ("underrun","underflow","too many packets","cache","decode",
+                         "audio","frame","queue","seek","timestamp","buffer","index","edl")
+                         if k in message.lower()), "other")
+            telemetry.event("mpv.log", level=level, component=component, topic=topic)
         log_method = logger.warning if level in {"warn", "error", "fatal"} else logger.debug
         log_method("mpv[%s]: %s", component, message.rstrip())

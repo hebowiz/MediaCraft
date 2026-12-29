@@ -1,4 +1,5 @@
 """One embedded preview player per editor, independent of the normal player."""
+from mediacraft import telemetry
 from dataclasses import replace
 import logging
 from time import monotonic, sleep
@@ -120,6 +121,7 @@ class PreviewBackend(MpvBackend):
         self._anchor_audio(0)
         super().stop()
 
+    @telemetry.trace("composer.retime")
     def retime(self, project, target):
         """Worker thread only. Seek all EDL streams on one shared, paused clock."""
         p = self._player
@@ -315,6 +317,7 @@ class PreviewPane(QWidget):
         self.timer.start()
         self.lock_changed.emit()
 
+    @telemetry.trace("composer.preview")
     def open(self, project, cache, seconds):
         if self.ready:
             self.seek(seconds)

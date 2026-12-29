@@ -60,6 +60,9 @@ class PlaybackWorker(QProcess):
         self.send(op, data)
 
     def send(self, op, data):
+        from mediacraft import telemetry
+        if op != "get_state":
+            telemetry.event("worker.send", op=op, pid=self.processId())
         self.serial += 1
         self.pending = op, perf_counter()
         packet = dict(data, requestId=self.serial, mediaGeneration=self.generation, op=op)
@@ -91,6 +94,10 @@ class PlaybackWorker(QProcess):
                     continue
                 if not self.matches(reply):
                     continue
+                if self.pending and self.pending[0] != "get_state":
+                    from mediacraft import telemetry
+                    telemetry.event("worker.reply", op=self.pending[0], pid=self.processId(),
+                                    failed=bool(reply["error"]), ms=round((perf_counter()-self.pending[1])*1000,2))
                 if reply["error"] or not reply["applied"]:
                     self.fail(reply["error"] or "Not applied")
                     continue

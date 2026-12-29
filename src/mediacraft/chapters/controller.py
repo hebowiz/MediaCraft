@@ -1,4 +1,5 @@
 from pathlib import Path
+from mediacraft import telemetry
 
 from PySide6.QtCore import QObject, QThreadPool, Signal, Slot, Qt
 from PySide6.QtWidgets import QDialog, QMessageBox
@@ -95,6 +96,7 @@ class ChapterController(QObject):
                 self.render("チャプターを読み込めませんでした。")
                 return
             self.pending = False
+            telemetry.event("chapters.list", count=len(items))
             self.model = ChapterModel(items)
             path = self.path
             if self.window.preview:
@@ -125,6 +127,7 @@ class ChapterController(QObject):
             self.panel.highlight(self.current(round(seconds * SECOND)))
 
     def inspected(self, result):
+        telemetry.event("chapters.checked", writable=not isinstance(result, Exception))
         if isinstance(result, Exception):
             self.render(f"読み取り専用：{str(result)[:160]}")
             return

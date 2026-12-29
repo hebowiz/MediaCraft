@@ -1,3 +1,4 @@
+from mediacraft import telemetry
 import math
 from pathlib import Path
 from threading import Event
@@ -68,6 +69,7 @@ class ThumbnailTask(QRunnable):
         self.signals.cancelled.emit()
         return True
 
+    @telemetry.trace("thumbnail.single")
     def run(self) -> None:
         av = load_av()
         FFmpegError = av.error.FFmpegError
@@ -141,6 +143,7 @@ class ThumbnailPreloadTask(QRunnable):
     def cancel(self) -> None:
         self._cancelled.set()
 
+    @telemetry.trace("thumbnail.preload")
     def run(self) -> None:
         av = load_av()
         FFmpegError = av.error.FFmpegError

@@ -1,5 +1,6 @@
 """Standalone editor entry point. The normal player owns no preview widgets."""
 import json
+from mediacraft import telemetry
 import os
 from queue import SimpleQueue
 import sys
@@ -54,8 +55,26 @@ def main():
         Thread(target=listen, args=(commands, source), daemon=True).start()
 
         def poll():
+            if tr := telemetry.active:
+                with tr.lock:
+                    rows = [r for r in tr.events if r.get("task","").startswith("composer.")]
+                    tr.events.clear()
+                    if tr.lost["events"]:
+                        rows.append(dict(t=rows[-1]["t"] if rows else 0, event="composer.overflow"))
+                        tr.lost["events"] = 0
+                if rows:
+                    print("trace", json.dumps((tr.start, rows)), file=sink, flush=True)
             while not commands.empty():
                 command = commands.get()
+                if command.startswith(b"diagnostics "):
+                    origin = float(command.split()[1])
+                    telemetry.active = None
+                    if origin:
+                        from mediacraft.diagnostics import Trace
+                        tr = Trace(512)
+                        tr.start = origin
+                        telemetry.active = tr
+                    continue
                 if command.startswith(b"released "):
                     if editor.writer:
                         editor.writer.grant(json.loads(command[9:]))

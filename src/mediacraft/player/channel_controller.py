@@ -1,4 +1,5 @@
 from dataclasses import replace
+from mediacraft import telemetry
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -50,6 +51,7 @@ class ChannelController(QObject):
         self._set_interactive(False)
         self.generation += 1
         self.timer.stop()
+        telemetry.event("channels.reset", generation_id=self.generation)
         self.cancel.set()
         self.pool.clear()
         self.cancel = Event()
@@ -75,10 +77,13 @@ class ChannelController(QObject):
         generation = self.generation
 
         def run():
+            telemetry.event("channels.worker", stage=callback.__name__, generation_id=generation)
             try:
                 result = fn()
             except Exception as exc:
                 result = exc
+            telemetry.event("channels.result", stage=callback.__name__, generation_id=generation,
+                            status=type(result).__name__)
             self.completed.emit(generation, callback, result)
 
         self.pool.start(run)

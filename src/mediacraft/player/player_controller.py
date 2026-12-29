@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from mediacraft import telemetry
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -107,6 +108,8 @@ class PlayerController(QObject):
             self._fail("再生バックエンドが初期化されていません。")
             return False
 
+        if sink := telemetry.active:
+            sink.request(media_path, autoplay)
         self._set_state(PlaybackState.LOADING)
         try:
             hold = self.check_packages and media_path.suffix.lower() == ".mkv"
@@ -133,6 +136,7 @@ class PlayerController(QObject):
     def release_start(self, *, safe=True):
         if not self.start_pending:
             return
+        telemetry.event("start.release", safe=safe)
         self.start_pending = False
         if self._state is PlaybackState.PLAYING:
             if not safe:
@@ -396,6 +400,7 @@ class PlayerController(QObject):
     def _set_state(self, state: PlaybackState) -> None:
         if state is self._state:
             return
+        telemetry.event("player.state", value=state.name)
         self._state = state
         self.state_changed.emit(state)
 

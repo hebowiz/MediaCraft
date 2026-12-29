@@ -1,4 +1,5 @@
 """Bounded Matroska metadata reads and targeted, verified attachment edits."""
+from mediacraft import telemetry
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -24,6 +25,7 @@ class Package:
     ordinal: int
     protected: tuple
 
+    @telemetry.trace("track.uid")
     def ids(self, plan):
         result = {}
         for track in plan.tracks:
@@ -92,6 +94,7 @@ def _hash(stream, start, stop):
     return h.digest()
 
 
+@telemetry.trace("attachment.inspect", path_arg=0)
 def inspect(path, *, writing=False, cancel=None):
     """Skip Cluster payloads. Never extract a filename from the file onto disk."""
     before = stamp(path)

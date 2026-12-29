@@ -1,4 +1,5 @@
 """Session-only track identities and conversions between mpv and reference time."""
+from mediacraft import telemetry
 from dataclasses import dataclass, field, replace
 import re
 from threading import Event
@@ -145,6 +146,7 @@ class Plan:
         return [t for t in self.tracks if t.selectable and t.kind == kind]
 
 
+@telemetry.trace("channels.tail")
 def tail_end(container, stream, cancel, start=0):
     from mediacraft.chapters.model import parse_time
 
@@ -176,6 +178,7 @@ def _audio_start(packet):
     return None
 
 
+@telemetry.trace("channels.probe", path_arg=0)
 def probe(path, tracks, origin, cancel: Event, *, preview=False):
     """Check FFmpeg stream identity and presentation bounds, without decoding video."""
     videos = {}
@@ -223,12 +226,14 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                         start = _audio_start(pkt)
                         if start is not None:
                             starts[i] = start
+                            telemetry.event("track.first", index=i, ns=start, video_packets=video_packets)
                             pending.remove(i)
                     continue
                 if video_packets >= 512 and not pending and container.duration:
                     ends.clear()
                     for index, stream in videos.items():
                         ends[index] = tail_end(container, stream, cancel, starts[index])
+                        telemetry.event("track.end", index=index, ns=ends[index])
                         if cancel.is_set():
                             return
                     break
@@ -242,6 +247,8 @@ def probe(path, tracks, origin, cancel: Event, *, preview=False):
                     pts = round(pkt.pts * pkt.time_base * NS)
                     if matroska and video_packets <= 512:
                         presentation.setdefault(i, set()).add(pts / NS)
+                    if i not in starts:
+                        telemetry.event("track.first", index=i, ns=pts, video_packets=video_packets)
                     starts[i] = min(starts.get(i, pts), pts)
                     if pkt.is_keyframe:
                         preroll = max(preroll, (pts - keyframes.get(i, pts)) / NS)
