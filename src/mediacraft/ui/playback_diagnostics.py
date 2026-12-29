@@ -49,7 +49,7 @@ class Timeline(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#13202e"))
-        area = self.rect().adjusted(149,12,-23,-29)
+        area = self.rect().adjusted(253,12,-29,-29)
         x = lambda t: area.left() + area.width()*(t-self.start)/self.seconds
         h = area.height()/max(1,len(self.keys))
         p.setPen(QColor("#9bb3c8"))
@@ -84,7 +84,7 @@ class Timeline(QWidget):
                 points.append(QPointF(x(t),top+h-5-(v-low)*(h-10)/max(.001,high-low)))
             p.drawPolyline(points)
             p.setPen(QColor("#c6dfed"))
-            p.drawText(QPointF(area.left()+4,top+14),f"{low:.2f} ～ {high:.2f}")
+            p.drawText(QPointF(126,top+h*.6),f"{low:.2f} ～ {high:.2f}")
         p.end()
 
 
@@ -239,7 +239,7 @@ class DiagnosticsDialog(QDialog):
                 if row["generation"] == tr.generation:
                     r.update(row)
             with tr.lock:
-                req = next((e for e in reversed(tr.events) if e["event"]=="load.request"),{})
+                req = next((e for e in reversed(tr.events) if e["event"]=="file.size" and e["generation"]==tr.generation),{})
             path = self.session.window._controller.current_file
             if running:
                 self.filename = path.name if path else "未選択"
@@ -298,6 +298,9 @@ class DiagnosticsDialog(QDialog):
     def export(self):
         name,_ = QFileDialog.getSaveFileName(self,"診断ログを保存","MediaCraft-diagnostics.zip","ZIP (*.zip)")
         if not name:
+            return
+        if Path(name).suffix.lower() != ".zip":
+            self.note.setText("保存先には拡張子 .zip のファイルを指定してください。")
             return
         data = self.session.trace.snapshot()
         self.saving = True

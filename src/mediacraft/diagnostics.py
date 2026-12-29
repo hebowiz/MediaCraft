@@ -110,6 +110,7 @@ class Trace:
         self.state = {}
         self.p = None
         self.drive = ""
+        self.path = None
         self.workers = ()
         self.compare_pictures = False
         self.interval = .15
@@ -130,11 +131,8 @@ class Trace:
             self.generation += 1
             self.drive = path.drive
             self.state = {}
-            try:
-                size = path.stat().st_size
-            except OSError:
-                size = None
-            self.event("load.request", file=self.file_id(path), size=size, autoplay=autoplay)
+            self.path = path
+            self.event("load.request", file=self.file_id(path), autoplay=autoplay)
 
     def append(self, key, data):
         rows = getattr(self,key)
@@ -215,6 +213,12 @@ class Trace:
                         row["cache_"+k] = cache.get(k)
                     if row.get("video-frame-info/pts") is None:
                         row["video-frame-info/pts"] = row.get("video-pts")
+                if prior != gen and self.path:
+                    try:
+                        size = self.path.stat().st_size
+                    except OSError:
+                        size = None
+                    self.event("file.size", generation=gen, size=size)
                 if tick >= slow or prior != gen:
                     prior = gen
                     if p is not None:
@@ -297,13 +301,18 @@ class Session(QObject):
         tr = self.trace
         tr.p = getattr(b,"_player",None)
         tr.workers = tuple(x.processId() for x in w.outputs.workers.values()) if w.outputs else ()
+        if w.composer and w.composer.processId():
+            tr.workers += (w.composer.processId(),)
         state = dict(state=p.state.name,start_pending=p.start_pending,pending=c.pending,reading=c.reading,
                      check=c.check,busy=c.busy,ready=b.ready() if tr.p else None,
                      settled=getattr(b,"last_settled",None),chapters_pending=w.chapters.pending,
                      generation_id=c.generation,stepping=w._frame_controller.stepping,
                      switching=bool(c.request or w.chapters.session or getattr(b,"_selected",{})),seek_serial=getattr(b,"seek_count",0),
                      pip=bool(c.plan and c.plan.inset),mixer=bool(c.plan and c.plan.mixer),
-                     worker_count=len(tr.workers),channel_tasks=c.pool.activeThreadCount(),
+                     worker_count=len(w.outputs.workers) if w.outputs else 0,
+                     reference=c.plan.reference.index if c.plan and c.plan.reference else None,
+                     timing=bool(c.plan and c.plan.timing),
+                     channel_tasks=c.pool.activeThreadCount(),
                      chapter_tasks=w.chapters.pool.activeThreadCount(),preload=w._thumbnail_preload_enabled)
         changes = {k:v for k,v in state.items() if k!="settled" and tr.state.get(k)!=v}
         if changes:
@@ -364,7 +373,9 @@ def summarize(data):
         if g not in loads:
             continue
         load = loads[g]
-        if name == "end":
+        if name == "file.size":
+            load["size"] = e["size"]
+        elif name == "end":
             load["breakdown_ms"].setdefault(e["task"],[]).append(e["elapsed_ms"])
         elif name in ("START_FILE","FILE_LOADED","PLAYBACK_RESTART","start.release","chapters.list",
                       "chapters.checked","session.attached","load.error"):
@@ -380,9 +391,9 @@ def summarize(data):
         if g in loads:
             load = loads[g]
             if s.get("tracks"):
-                for k in ("tracks","lavfi","af","vf","pip","mixer","hwdec-current","mpv-version","speed","worker_count","preload"):
+                for k in ("tracks","lavfi","af","vf","pip","mixer","hwdec-current","mpv-version","speed","worker_count","preload","reference","timing"):
                     load[k] = s.get(k)
-            if s.get("playing") and s.get("time-pos") is not None:
+            if "session.attached" not in load and s.get("playing") and s.get("time-pos") is not None:
                 prev = last.get(g)
                 if prev is not None and s["time-pos"]>prev:
                     load.setdefault("advancing",s["t"]-load["t"])
