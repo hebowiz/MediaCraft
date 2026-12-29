@@ -326,7 +326,7 @@ def video_graph(plan):
     return ";".join(filters)
 
 
-def audio_graph(plan):
+def audio_graph(plan, first_pts=None):
     if not plan.mixer:
         return ""
     soloing = any(s.solo and s.enabled for s in plan.mixer)
@@ -334,6 +334,8 @@ def audio_graph(plan):
     sounds = plan.choices("audio")
     # Padding from zero on every seek is expensive on hour-long recordings.
     pad = ":first_pts=0" if len({t.start for t in sounds}) > 1 else ""
+    if first_pts is not None:
+        pad = f":first_pts={first_pts}"
     for t, strip in zip(sounds, plan.mixer, strict=True):
         mono = t.channels == 1
         if mono:

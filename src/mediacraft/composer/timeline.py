@@ -15,6 +15,7 @@ def clock(ns):
 class Timeline(QAbstractScrollArea):
     selected = Signal(int)
     moved = Signal(str, object)
+    adjusting = Signal(str, object)
     seek = Signal(object)
     label = 166
     ruler = 34
@@ -162,6 +163,7 @@ class Timeline(QAbstractScrollArea):
         if self.drag:
             key, anchor, _ = self.drag
             self.drag = key, anchor, self.at(e.position().x()) - anchor
+            self.adjusting.emit(key, self.drag[2])
             self.viewport().update()
 
     def mouseReleaseEvent(self, e):
@@ -174,6 +176,7 @@ class Timeline(QAbstractScrollArea):
     def keyPressEvent(self, event):
         if self.drag and event.key() == Qt.Key.Key_Escape:
             self.drag = None
+            self.adjusting.emit("", 0)
             self.viewport().update()
         else:
             super().keyPressEvent(event)

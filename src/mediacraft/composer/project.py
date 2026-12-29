@@ -25,11 +25,12 @@ def encode(project, folder):
         tracks = [dict(asdict(t), start=str(t.start), end=str(t.end), uid=str(t.uid)) for t in s.tracks]
         sources.append(dict(sourceId=s.source_id, path=relative(s.path, folder), size=s.size,
                             modifiedNs=str(s.modified), digest=s.digest, tracks=tracks,
+                            fileId=s.file_id, sample=s.sample, container=s.container,
                             chapters=markers(s.chapters), warning=s.warning))
     clips = [dict(clipId=c.clip_id, sourceId=c.source_id, muxId=c.track.mux_id,
                   offsetNs=str(c.offset), name=c.name, language=c.language, enabled=c.enabled)
              for c in project.clips]
-    return dict(schemaVersion=1, sources=sources, clips=clips, main=project.main,
+    return dict(schemaVersion=2, sources=sources, clips=clips, main=project.main,
                 defaultAudio=project.default_audio, chapters=markers(project.chapters),
                 preview=project.preview)
 
@@ -56,7 +57,7 @@ def read_markers(rows):
 
 
 def decode(data, folder):
-    if data["schemaVersion"] != 1:
+    if data["schemaVersion"] not in (1, 2):
         raise ValueError("対応していないプロジェクトのバージョンです。")
     sources, clips = {}, {}
     for row in data["sources"]:
@@ -68,8 +69,12 @@ def decode(data, folder):
         for t in tracks:
             require(t.kind in ("video", "audio") and 0 < t.duration < 2**63 and math.isfinite(t.fps)
                     and t.fps >= 0 and type(t.mux_id) is int and t.mux_id >= 0)
+        require(isinstance(row["digest"], str) and (row["digest"] or (
+            data["schemaVersion"] == 2 and re.fullmatch("[0-9a-f]{64}", row["sample"])
+            and row["fileId"] and all(t.packets == 0 and not t.signature for t in tracks))))
         sources[key] = Source((folder / row["path"]).resolve(), row["size"], integer(row["modifiedNs"]),
-                              row["digest"], tracks, read_markers(row["chapters"]), row["warning"], key)
+                              row["digest"], tracks, read_markers(row["chapters"]), row["warning"], key,
+                              row.get("fileId", ""), row.get("sample", ""), row.get("container", ""))
     used = set()
     for row in data["clips"]:
         key = row["clipId"]

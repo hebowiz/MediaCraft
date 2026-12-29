@@ -15,7 +15,7 @@ from time import monotonic
 
 from mediacraft.chapters import service, xml_format
 from mediacraft.chapters.model import Chapter, ChapterModel, MS, SECOND, new_uid
-from mediacraft.composer.model import Source, Track
+from mediacraft.composer.model import Source, Track, file_key
 from mediacraft.composer.export import ExportResult, identity
 from mediacraft.media.av_loader import load_av, uses_sample_timing
 from mediacraft.media.avi_info import is_amv4
@@ -117,7 +117,7 @@ class PacketTimes:
                                  f"差 {(dest-src-self.delta)/MS:+.3f} ms")
 
 
-def scan(path, exe, cancel, *, timing=None):
+def scan(path, exe, cancel, *, timing=None, light=False):
     info = json.loads(run([exe, "-J", path], cancel))
     rows = [r for r in info["tracks"] if r["type"] in ("audio", "video")]
     if any("AMV4" in r.get("codec", "").upper() for r in rows):
@@ -141,8 +141,15 @@ def scan(path, exe, cancel, *, timing=None):
         # Container packet durations can include encoder delay or omit final
         # padding. For these codecs use the actual decoded sample boundaries.
         samples = {s.index: [None, None] for s in streams if uses_sample_timing(s)}
-        for packet in media.demux(*streams):
+        pending = set(stats)
+        consumed = 0
+        complete = True
+        for n, packet in enumerate(media.demux(*streams)):
             check(cancel)
+            if light and ((not pending and n >= 64) or n >= 2048 or consumed >= 8 * 1024**2):
+                complete = False
+                break
+            consumed += packet.size
             if packet.stream.index in samples:
                 limits = samples[packet.stream.index]
                 for frame in packet.decode():
@@ -165,33 +172,74 @@ def scan(path, exe, cancel, *, timing=None):
             entry[0] = min(entry[0], start) if entry[0] is not None else start
             entry[1] = max(entry[1], end) if entry[1] is not None else end
             entry[2] += 1
-            entry[3].update(packet)
+            if not light:
+                entry[3].update(packet)
+            if packet.stream.index not in samples or samples[packet.stream.index][0] is not None:
+                pending.discard(packet.stream.index)
         tracks = []
         for s, r in zip(streams, rows, strict=True):
             p = r["properties"]
             start, end, count, sha = stats[s.index]
-            if not count or start >= end or s.type != r["type"] or not s.codec_context:
+            if s.index in samples and samples[s.index][0] is not None:
+                start, end = samples[s.index]
+            if light and not complete:
+                if start is None:
+                    start = p.get("minimum_timestamp")
+                    if start is None and s.start_time is not None:
+                        start = round(s.start_time * s.time_base * SECOND)
+                    if start is None:
+                        raise ValueError("開始位置が不明です。詳細解析で素材を追加してください。")
+                end = estimate_end(media, s, start, end)
+            elif not count or (s.index in samples and samples[s.index][0] is None):
+                raise ValueError("有効なパケットがありません。")
+            if start >= end or s.type != r["type"] or not s.codec_context:
                 raise ValueError("トラックの形式または再生範囲を確認できません。")
             if s.type == "video":
                 if p.get("pixel_dimensions", f"{s.width}x{s.height}") != f"{s.width}x{s.height}":
                     raise ValueError("映像サイズが一致しません。")
             elif p.get("audio_channels", s.channels) != s.channels:
                 raise ValueError("音声チャンネル数が一致しません。")
-            if s.index in samples:
-                start, end = samples[s.index]
-                if start is None:
-                    raise ValueError("音声の有効範囲を確認できません。")
             if "minimum_timestamp" in p and abs(start - p["minimum_timestamp"]) > 2 * MS:
                 raise ValueError("開始PTSとトラックの表示開始時刻が一致しません。")
             tracks.append(Track(s.type, r["id"], s.index, p.get("uid", 0), s.codec_context.name,
-                                start, end, count, sha.hexdigest(), p.get("track_name", ""),
+                                start, end, 0 if light else count, "" if light else sha.hexdigest(),
+                                p.get("track_name", ""),
                                 p.get("language_ietf") or p.get("language") or "und",
                                 float(s.average_rate or 0) if s.type == "video" else 0.,
-                                p.get("default_track", False)))
+                                p.get("default_track", False), p.get("number", 0),
+                                s.width if s.type == "video" else 0, s.height if s.type == "video" else 0,
+                                s.channels if s.type == "audio" else 0, s.sample_rate if s.type == "audio" else 0))
         return tuple(tracks), media.chapters(), info
 
 
-def inspect(path, directory="", cancel=None):
+def estimate_end(media, stream, start, observed):
+    from mediacraft.chapters.model import parse_time
+
+    if stream.duration is not None:
+        hint = start + round(stream.duration * stream.time_base * SECOND)
+    else:
+        try:
+            hint = parse_time(stream.metadata.get("DURATION", ""), xml=True)
+            if stream.metadata.get("_STATISTICS_WRITING_APP", "").startswith("mkvmerge "):
+                hint += start
+        except ValueError:
+            hint = ((media.duration or 0) + (media.start_time or 0)) * 1000
+    if hint <= start:
+        raise ValueError("長さを推定できません。詳細解析で素材を追加してください。")
+    return max(hint, observed or 0)
+
+
+def sample_hash(path):
+    # Detect common same-size substitutions without asserting full equality.
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for at in (0, path.stat().st_size // 2, max(0, path.stat().st_size - 65536)):
+            f.seek(at)
+            h.update(f.read(65536))
+    return h.hexdigest()
+
+
+def inspect(path, directory="", cancel=None, *, light=False):
     cancel = cancel or Event()
     path = Path(path).resolve(strict=True)
     if not path.is_file():
@@ -200,7 +248,7 @@ def inspect(path, directory="", cancel=None):
         raise ValueError("AMV4は専用デコーダーが必要なため、Composerでは使用できません。")
     exe = tools(directory)
     stat = path.stat()
-    tracks, raw, info = scan(path, exe, cancel)
+    tracks, raw, info = scan(path, exe, cancel, light=light)
     warning = ""
     chapters = ()
     if raw or info.get("chapters"):
@@ -208,9 +256,48 @@ def inspect(path, directory="", cancel=None):
             chapters = read_chapters(path, exe, cancel, raw)
         except ValueError as exc:
             warning = f"チャプターの取り込みを省略しました。{exc}"
-    source = Source(path, stat.st_size, stat.st_mtime_ns, digest(path, cancel), tracks, chapters, warning)
+    source = Source(path, stat.st_size, stat.st_mtime_ns, "" if light else digest(path, cancel),
+                    tracks, chapters, warning, file_id=file_key(stat), sample=sample_hash(path),
+                    container=info["container"].get("type", ""))
     source.check()
     return source
+
+
+def confirm_source(source, directory, cancel, *, detailed=False):
+    source.check()
+    observed = inspect(source.path, directory, cancel, light=not detailed)
+    if (not source.matches_streams(observed.tracks)
+            or source.sample and source.sample != observed.sample
+            or detailed and source.digest and (source.digest != observed.digest or source.tracks != observed.tracks)):
+        raise ValueError(f"素材の内容またはトラックが変わりました。{source.path.name}")
+    source.check()
+    return replace(observed, source_id=source.source_id)
+
+
+class AnalysisError(ValueError):
+    def __init__(self, source, reason):
+        super().__init__(f"{source.path.name} の詳細解析に失敗しました。{reason}")
+        self.source_id = source.source_id
+
+
+def detailed_project(project, directory, cancel):
+    # Keep O_i fixed. The editor presents timing differences before adopting
+    # this snapshot. All existing SHA-256 baselines remain binding.
+    sources = []
+    tracks = {}
+    for s in project.sources:
+        if s.digest or not any(c.source_id == s.source_id for c in project.active):
+            sources.append(s)
+            continue
+        try:
+            exact = confirm_source(s, directory, cancel, detailed=True)
+        except (ValueError, OSError) as exc:
+            raise AnalysisError(s, exc) from exc
+        sources.append(exact)
+        for t in exact.tracks:
+            tracks[s.source_id, t.mux_id] = t
+    clips = tuple(replace(c, track=tracks.get((c.source_id, c.track.mux_id), c.track)) for c in project.clips)
+    return replace(project, sources=tuple(sources), clips=clips)
 
 
 def arguments(project, folder):
@@ -292,7 +379,7 @@ def verify(project, output, aliases=None):
             ("終了PTS(ns)", expected + t.duration, actual.end),
         ]
         differences = []
-        if not actual.uid or actual.uid in seen:
+        if actual.uid <= 0 or actual.uid in seen:
             differences.append(f"TrackUID（正の一意な値が必要です。実測 {actual.uid}）")
         seen.add(actual.uid)
         for label, want, got in fields:
@@ -355,6 +442,12 @@ def generate(project, directory="", cancel=None, progress=lambda value: None, *,
     """Create a private preview or atomically publish a fully checked MKV."""
     cancel = cancel or Event()
     check(cancel)
+    if any(not project.source(c.source_id).digest for c in project.active):
+        exact = detailed_project(project, directory, cancel)
+        if any((c.track.start, c.track.end) != (d.track.start, d.track.end)
+               for c, d in zip(project.active, exact.active)):
+            raise ValueError("詳細解析で再生範囲が変わりました。配置と範囲を確認してください。")
+        project = exact
     validate(project)
     exe = tools(directory)
     if destination:

@@ -6,6 +6,10 @@ from uuid import uuid4
 from mediacraft.chapters.model import Chapter, ChapterModel, SECOND
 
 
+def file_key(stat):
+    return f"{stat.st_dev}:{stat.st_ino}"
+
+
 def new_id():
     return uuid4().hex
 
@@ -25,6 +29,17 @@ class Track:
     language: str = "und"
     fps: float = 0.
     default: bool = False
+    number: int = field(default=0, compare=False)
+    width: int = field(default=0, compare=False)
+    height: int = field(default=0, compare=False)
+    channels: int = field(default=0, compare=False)
+    sample_rate: int = field(default=0, compare=False)
+
+    def matches_stream(self, other):
+        fixed = ("kind", "index", "mux_id", "uid", "codec", "title", "language", "default")
+        details = ("number", "width", "height", "channels", "sample_rate")
+        return (all(getattr(self, k) == getattr(other, k) for k in fixed)
+                and all(not getattr(self, k) or getattr(self, k) == getattr(other, k) for k in details))
 
     @property
     def duration(self):
@@ -41,17 +56,27 @@ class Source:
     chapters: tuple[Chapter, ...] = ()
     warning: str = ""
     source_id: str = field(default_factory=new_id)
+    file_id: str = ""
+    sample: str = ""
+    container: str = ""
+
+    def matches_streams(self, tracks):
+        return len(self.tracks) == len(tracks) and all(
+            t.matches_stream(u) for t, u in zip(self.tracks, tracks))
 
     def check(self):
         try:
             stat = self.path.stat()
         except OSError as exc:
             raise ValueError(f"素材が見つかりません。再リンクしてください。{self.path}") from exc
-        if (stat.st_size, stat.st_mtime_ns) != (self.size, self.modified):
+        if ((stat.st_size, stat.st_mtime_ns) != (self.size, self.modified)
+                or self.file_id and self.file_id != file_key(stat)):
             raise ValueError(f"素材が変更されています。再リンクしてください。{self.path}")
 
     def relink(self, candidate):
-        if (self.size, self.digest, self.tracks) != (candidate.size, candidate.digest, candidate.tracks):
+        if (self.size != candidate.size or not self.matches_streams(candidate.tracks)
+                or self.digest != candidate.digest or self.tracks != candidate.tracks
+                or not self.digest and (not self.sample or self.sample != candidate.sample)):
             raise ValueError("内容またはトラック構成が元の素材と異なります。別の素材として追加してください。")
         return replace(candidate, source_id=self.source_id)
 

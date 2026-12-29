@@ -1,4 +1,4 @@
-"""Project editor. Media probing and preview muxing run outside the GUI thread."""
+"""Project editor with asynchronous probes, direct preview and verified export."""
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 from mediacraft.chapters.model import SECOND, MS
 from mediacraft.composer import mux, project
 from mediacraft.composer.export import Destination, ExportResult
+from mediacraft.composer.direct import Direct
 from mediacraft.composer.model import Project
 from mediacraft.composer.preview import PreviewPane
 from mediacraft.composer.session import Jobs
@@ -69,6 +70,7 @@ class Composer(QMainWindow):
         """)
         self.jobs = Jobs(self)
         self.jobs.done.connect(self.completed, Qt.ConnectionType.QueuedConnection)
+        self.analysis = {}
         self.preview = PreviewPane()
         self.preview.settings.connect(self.settings)
         self.preview.position.connect(self.position)
@@ -87,6 +89,8 @@ class Composer(QMainWindow):
             self.shortcuts[QKeySequence(key)] = action
             action.triggered.connect(fn)
         self.project_menu.addSeparator()
+        self.project_menu.addAction("詳細解析で素材を追加…", lambda: self.browse(detailed=True))
+        self.project_menu.addAction("プレビューを閉じる", lambda: self.preview.dispose(clear=True))
         self.project_menu.addAction("MKV出力…", self.export)
         self.summary = QLabel()
         self.summary.setObjectName("heading")
@@ -160,6 +164,7 @@ class Composer(QMainWindow):
         self.timeline.setMinimumHeight(132)
         self.timeline.selected.connect(self.table.selectRow)
         self.timeline.moved.connect(self.move_clip)
+        self.timeline.adjusting.connect(self.drag_preview)
         self.timeline.seek.connect(self.seek)
         self.group.toggled.connect(self.group_changed)
         self.time = QLabel()
@@ -218,9 +223,10 @@ class Composer(QMainWindow):
     def controls(self):
         busy = self.jobs.busy
         editable = not busy and not self.preview.locked
-        self.project_menu.setEnabled(editable)
+        moving = self.preview.desired is not None
+        self.project_menu.setEnabled(editable and not moving)
         for panel in self.edit_panels:
-            panel.setEnabled(editable)
+            panel.setEnabled(editable and (not moving or panel is self.edit_panels[-1]))
         self.preview.setEnabled(not busy)
         self.cancel_button.setVisible(busy)
         self.progress.setVisible(busy)
@@ -231,7 +237,6 @@ class Composer(QMainWindow):
         self.notice(text)
         self.callback = callback
         self.progress.setRange(0, 100 if callback in (self.launch, self.export_done) else 0)
-        self.progress.setValue(0)
         self.progress.setValue(0)
         self.jobs.start(fn)
         self.controls()
@@ -248,6 +253,9 @@ class Composer(QMainWindow):
                 result.cleanup()
             self.notice("中止しました。")
         elif isinstance(result, Exception):
+            if isinstance(result, mux.AnalysisError):
+                self.analysis[result.source_id] = "詳細解析失敗"
+                self.render()
             self.error(result)
         else:
             self.callback(result)
@@ -287,7 +295,10 @@ class Composer(QMainWindow):
                         cell.setCheckState(Qt.CheckState.Checked if c.enabled else Qt.CheckState.Unchecked)
                     if issue:
                         cell.setForeground(Qt.GlobalColor.red)
-                    cell.setToolTip(issue or f"{s.path}\n{c.track.codec}   {s.warning}")
+                    state = "詳細解析済み" if s.digest else "軽量解析済み（再生範囲は推定）"
+                    if not s.digest:
+                        state = self.analysis.get(s.source_id, state)
+                    cell.setToolTip(issue or f"{s.path}\n{state}　{s.container}　{c.track.codec}   {s.warning}")
                     self.table.setItem(i, j, cell)
             if self.project.clips:
                 self.table.setCurrentCell(row, 0)
@@ -333,9 +344,14 @@ class Composer(QMainWindow):
             self.undo.append(self.project)
             self.undo = self.undo[-100:]
         self.project = updated
-        self.preview.dispose()
+        if not self.preview.revise(updated):
+            reopen = self.preview.ready and isinstance(self.preview.cache, Direct)
+            self.preview.dispose()
+            if reopen and updated.main and not self.issues:
+                self.refresh()
+            else:
+                self.notice("「プレビュー更新」で同期を確認できます。")
         self.controls()
-        self.notice("未反映の変更があります。「プレビュー更新」で同期を確認してください。")
         self.render(key, fit)
 
     def attempt(self, fn):
@@ -392,8 +408,17 @@ class Composer(QMainWindow):
             else:
                 self.change(replace(p, clips=tuple(rows)))
 
+    def drag_preview(self, key, ns):
+        try:
+            p = self.project.move(key, ns, self.group.isChecked()) if key else self.project
+            self.preview.revise(p, dragging=bool(key))
+        except ValueError:
+            pass
+
     def move_clip(self, key, ns):
         self.attempt(lambda: self.project.move(key, ns, self.group.isChecked()))
+        if self.preview.desired:
+            self.preview.revise(self.project)
 
     def adjust(self):
         c = self.current
@@ -455,24 +480,24 @@ class Composer(QMainWindow):
 
     def dropEvent(self, event):
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        if paths and not self.jobs.busy and not self.preview.locked:
+        if paths and not self.jobs.busy and not self.preview.locked and self.preview.desired is None:
             event.acceptProposedAction()
             if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".mcproj":
                 self.read(Path(paths[0]))
             else:
                 self.add(paths)
 
-    def browse(self):
+    def browse(self, *, detailed=False):
         paths, _ = QFileDialog.getOpenFileNames(self, "素材を追加", "", MainWindow.MEDIA_FILTER)
         if paths:
-            self.add(paths)
+            self.add(paths, detailed=detailed)
 
-    def add(self, paths):
+    def add(self, paths, *, detailed=False):
         directory = self.directory
         def inspect(cancel):
             results = []
             for path in paths:
-                results.append(mux.inspect(path, directory, cancel))
+                results.append(mux.inspect(path, directory, cancel, light=not detailed))
             return results
         def accept(sources):
             p = self.project
@@ -482,7 +507,7 @@ class Composer(QMainWindow):
             warnings = [s.warning for s in sources if s.warning]
             if warnings:
                 self.notice("  ".join(warnings))
-        self.start("素材のPTSとトラックを確認中…", inspect, accept)
+        self.start("素材を詳細解析中…" if detailed else "素材のトラックを確認中…", inspect, accept)
 
     def relink(self):
         if self.current:
@@ -498,7 +523,7 @@ class Composer(QMainWindow):
             self.change(replace(self.project, sources=tuple(new if s == old else s for s in self.project.sources)))
             self.render()
         self.start("再リンク先の内容を照合中…",
-                   lambda cancel: old.relink(mux.inspect(path, directory, cancel)), accept)
+                   lambda cancel: old.relink(mux.inspect(path, directory, cancel, light=not old.digest)), accept)
 
     def commit_input(self):
         # A shortcut can arrive before the active delegate commits its text.
@@ -522,6 +547,7 @@ class Composer(QMainWindow):
         self.project = self.saved = data
         self.path = path
         self.issues = issues
+        self.analysis.clear()
         self.undo.clear()
         self.notice("赤い行の素材を再リンクしてください。" if issues else "「プレビュー更新」で同期を確認できます。")
         self.position(0)
@@ -545,9 +571,7 @@ class Composer(QMainWindow):
             issues = {}
             for s in data.sources:
                 try:
-                    s.check()
-                    if mux.digest(s.path, cancel) != s.digest:
-                        raise ValueError("素材の内容が変わりました。")
+                    mux.confirm_source(s, self.directory, cancel)
                 except (OSError, ValueError) as exc:
                     issues[s.source_id] = str(exc)
             return data, path, issues
@@ -577,13 +601,41 @@ class Composer(QMainWindow):
         self.notice(f"保存しました。{path}")
         return True
 
+    def accept_details(self, exact):
+        changes = []
+        for before, after in zip(self.project.active, exact.active):
+            a, b = before.track, after.track
+            if (a.start, a.end) != (b.start, b.end):
+                changes.append(f"{before.name}  {clock(a.start)}～{clock(a.end)} → {clock(b.start)}～{clock(b.end)}")
+        if changes:
+            answer = QMessageBox.question(self, "再生範囲の確認",
+                "推定範囲と実測範囲に差があります。各CHの配置時刻は維持します。"
+                "実測値を採用して出力設定に進みますか？\n" + "\n".join(changes),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes:
+                self.notice("出力を中止しました。")
+                return
+        self.analysis.clear()
+        self.preview.dispose(clear=True)
+        self.project = exact
+        self.render()
+        self.export()
+
     def export(self):
-        if self.jobs.busy or self.preview.locked:
+        if self.jobs.busy or self.preview.locked or self.preview.desired:
             return
         self.commit_input()
+        if self.preview.desired:
+            self.notice("位置の調整後に出力してください。")
+            return
         p = self.project
         try:
             mux.validate(p)
+            if any(not p.source(c.source_id).digest for c in p.active):
+                self.start("出力前の詳細解析中…", lambda cancel: mux.detailed_project(p, self.directory, cancel),
+                           self.accept_details)
+                return
             suggested = self.path.with_suffix(".mkv") if self.path else Path("出力.mkv")
             name, _ = QFileDialog.getSaveFileName(
                 self, "MKV出力", str(suggested), "Matroska (*.mkv)",
@@ -650,7 +702,6 @@ class Composer(QMainWindow):
         if self.jobs.busy:
             return
         p = self.project
-        directory = self.directory
         if not p.main:
             self.notice("基準映像を指定してください。")
             return
@@ -664,8 +715,15 @@ class Composer(QMainWindow):
                 return
             self.launch(self.preview.cache)
             return
-        self.start("一時MKVを作成・検証中…", lambda cancel: mux.generate(
-            p, directory, cancel, self.jobs.progress.emit), self.launch)
+        if self.issues:
+            self.notice("変更された素材を再リンクしてください。")
+            return
+        try:
+            for source in p.sources:
+                source.check()
+            self.launch(Direct(p))
+        except (OSError, ValueError) as exc:
+            self.error(exc)
 
     def launch(self, cache):
         ns = min(max(0, self.timeline.cursor_ns), max(0, self.project.duration - MS))
@@ -685,7 +743,8 @@ class Composer(QMainWindow):
             self.notice("中止処理の完了後に閉じてください。")
             event.ignore()
             return
-        if self.preview.locked and self.preview.player and self.preview.player.channels.busy:
+        if (self.preview.adjusting or self.preview.decoding or
+                self.preview.locked and self.preview.player and self.preview.player.channels.busy):
             self.notice("再生構成の変更後に閉じてください。")
             event.ignore()
             return

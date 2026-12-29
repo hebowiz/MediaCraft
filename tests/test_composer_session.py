@@ -223,11 +223,15 @@ def test_editor_lifecycle(editor, qtbot, tmp_path):
     editor.group.setChecked(False)
     editor.table.selectRow(4)
     editor.step(1)
-    assert not pane.ready and pane.cache is None
-    assert not pane.still.image.isNull() and "未反映" in pane.heading.text()
-    wait(lambda: not work.exists())
+    wait(lambda: pane.desired is None and not pane.adjusting)
+    assert pane.ready and pane.cache.folder == work, editor.status.text()
+    assert ctrl.plan.display.id == before.inset.track.id
+    assert ctrl.backend.settled_position() == pytest.approx(2, abs=.001)
+    assert pane.cache.project == editor.project
+    assert not (work / "preview.mkv").exists()
     editor.read(editor.path)
     wait(lambda: not editor.jobs.busy)
+    wait(lambda: not work.exists())
     assert pane.still.image.isNull() and editor.project == saved
     editor.seek(2 * SECOND)
     editor.refresh_button.click()

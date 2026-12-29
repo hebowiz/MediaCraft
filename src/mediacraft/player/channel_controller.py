@@ -117,6 +117,10 @@ class ChannelController(QObject):
                     if video := selected.get("video"):
                         self.single = Plan(tracks, simple[1], video, video, selected.get("audio"))
                 return
+            if self.window.preview and getattr(self.window.preview, "direct", None):
+                direct = self.window.preview.direct
+                self.probed(direct.plan(direct.project, info[0]))
+                return
             tracks = identify(info[0])
             # channel_info also requests a reference check for a lone video
             # shorter than its MKV. Exclude apparent duplicates from cover art.

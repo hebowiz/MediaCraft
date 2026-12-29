@@ -8,15 +8,24 @@ from mediacraft.player import configuration
 from mediacraft.player.channels import Plan, identify
 
 
-def segment(project, clip):
-    source = project.source(clip.source_id)
-    path = str(source.path)
+def input_start(project, clip):
     # EDL positions are absolute input PTS. Match the single rounding of
     # --sync in the final export, including a non-integer project shift.
-    delta = clip.offset + project.shift - clip.track.start
-    start = project.shift - ((delta + MS // 2) // MS) * MS
+    ref = project.clip(project.main)
+
+    def sync(c):
+        delta = c.offset + project.shift - c.track.start
+        return ((delta + MS // 2) // MS) * MS
+
+    return ref.track.start + sync(ref) - sync(clip)
+
+
+def segment(project, clip):
+    path = str(project.source(clip.source_id).path)
+    start = input_start(project, clip)
+    length = project.duration if clip.clip_id == project.main else max(clip.end, project.duration) + SECOND
     return (f"!track_meta,title=mc{clip.clip_id};!no_chapters;"
-            f"%{len(path.encode('utf8'))}%{path},{start/SECOND:.9f},{project.duration/SECOND:.9f}")
+            f"%{len(path.encode('utf8'))}%{path},{start/SECOND:.9f},{length/SECOND:.9f}")
 
 
 def timeline(project, keys):
@@ -28,13 +37,28 @@ class Direct:
     """Stable stream order for the life of this set of active clips."""
 
     def __init__(self, project):
-        self.project = project
+        self.base = self.project = project
         self.keys = (project.main, *(c.clip_id for c in project.active if c.clip_id != project.main))
         self.ids = dict(enumerate(self.keys))
         self.temp = TemporaryDirectory(prefix="MediaCraft-EDL-")
         self.folder = Path(self.temp.name)
         self.path = self.folder / "timeline.edl"
         self.path.write_bytes(("# mpv EDL v0\n" + timeline(project, self.keys)[6:]).encode("utf8"))
+
+    def shifts(self, project):
+        return {i: input_start(self.base, self.base.clip(key)) - input_start(project, project.clip(key))
+                for i, key in self.ids.items()}
+
+    def can_shift(self, project, plan):
+        # EDL has already clipped anything before zero. Moving a trimmed
+        # stream back to the right needs a fresh partition at that boundary.
+        for i, delta in self.shifts(project).items():
+            key = self.ids[i]
+            clip = self.base.clip(key)
+            if (abs(delta) > 250 * MS or delta > 0 and clip.offset < 0
+                    or delta and not plan.mixer and plan.audio and plan.audio.index == i):
+                return False
+        return True
 
     def cleanup(self):
         self.temp.cleanup()
@@ -53,7 +77,7 @@ class Direct:
             track, = identify([row])
             codec = {"mp3float": "mp3"}.get(stream.codec, stream.codec)
             if (not track.selectable or track.kind != stream.kind or track.codec not in (codec, stream.codec)
-                    or (getattr(stream, 'number', 0) and track.number != stream.number)):
+                    or (stream.number and track.number != stream.number)):
                 raise ValueError(f"{clip.name} の入力トラックの対応を確認できません。")
             tracks.append(replace(track, index=i, title=clip.name, language=clip.language,
                                   default=key in (project.main, project.default_audio),

@@ -150,20 +150,27 @@ class MpvBackend(PlayerBackend):
             pass
         return None
 
+    def _channel_graph(self, plan):
+        from mediacraft.player.channels import graph
+        return graph(plan)
+
+    def _check_tracks(self, plan):
+        from mediacraft.player.channels import identify
+        info = self.package_info()
+        return info and plan.matches(identify(info[0]), info[1])
+
     def apply_channels(self, plan):
-        from mediacraft.player.channels import graph, identify
 
         p = self._require_player()
         previous = self._plan
         if previous is None:
             # Session ids may be reused after a chapter-save reload.
-            info = self.package_info()
-            if not info or not plan.matches(identify(info[0]), info[1]):
+            if not self._check_tracks(plan):
                 raise BackendError("再読み込み後のトラック構成が一致しません。")
         saved = self.tracks()
         pos, paused = p.time_pos or 0, p.pause
-        old_graph = graph(previous) if previous else ""
-        new_graph = graph(plan)
+        old_graph = self._channel_graph(previous) if previous else ""
+        new_graph = self._channel_graph(plan)
         if plan.reference and (plan.duration <= 0 or plan.offset < 0):
             raise BackendError("基準映像の範囲を確認できません。")
 
