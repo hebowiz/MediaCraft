@@ -39,8 +39,34 @@ class Chapter:
         return f"{timestamp(self.start_ns)}  {self.title}"
 
 
+@dataclass(frozen=True)
+class ChapterTimeline:
+    """MKV segment timestamps and the selected video interval, in nanoseconds."""
+    origin_ns: int
+    container_ns: int
+    reference_ns: int
+    duration_ns: int
+    reference_index: int
+
+    def in_range(self, ns):
+        return self.reference_ns <= ns < self.reference_ns + self.duration_ns
+
+    def split(self, physical):
+        editable = tuple(replace(c, start_ns=c.start_ns - self.reference_ns)
+                         for c in physical if self.in_range(c.start_ns))
+        return editable, tuple(c for c in physical if not self.in_range(c.start_ns))
+
+    def combine(self, editable, outside):
+        physical = [replace(c, start_ns=c.start_ns + self.reference_ns) for c in editable]
+        physical.extend(outside)
+        result = tuple(sorted(physical, key=lambda c: c.start_ns))
+        ChapterModel.validate(result, self.container_ns)
+        return result
+
+
 class ChapterModel:
-    def __init__(self, items: tuple[Chapter, ...] = ()):
+    def __init__(self, items: tuple[Chapter, ...] = (), *, reserved=()):
+        self.reserved = frozenset(reserved)
         self.items = self.saved = items
         # An empty list after a manual deletion is not a new recording.
         self._first_add = not items
@@ -74,12 +100,12 @@ class ChapterModel:
             if duplicate is not None:
                 return duplicate
             if self._first_add and ns >= MS:
-                items.append(Chapter(new_uid(set()), 0, "Chapter 01"))
+                items.append(Chapter(new_uid(set(self.reserved)), 0, "Chapter 01"))
             names = {c.title for c in items}
             n = len(items) + 1
             while f"Chapter {n:02}" in names:
                 n += 1
-            uid = new_uid({c.uid for c in items} | {c.uid for c in self.saved})
+            uid = new_uid(set(self.reserved) | {c.uid for c in items} | {c.uid for c in self.saved})
             item = Chapter(uid, ns, f"Chapter {n:02}")
         else:
             old = items.pop(row)

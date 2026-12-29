@@ -329,3 +329,80 @@ finally:
     for action in ("add", "clear", "check"):
         subprocess.run([sys.executable, "-c", script, str(movie), action], check=True,
                        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
+
+def test_nonzero_origin_and_reference(player, qtbot, tmp_path):
+    from dataclasses import replace
+    from mediacraft.chapters import xml_format
+    from mediacraft.chapters.model import MS
+    from mediacraft.ui.chapter_panel import ChapterDialog
+
+    path = tmp_path / "原点と基準映像.mkv"
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=25:d=4",
+        "-f", "lavfi", "-i", "color=blue:s=160x90:r=25:d=7", "-map", "0:v", "-map", "1:v",
+        "-filter:v:0", "setpts=PTS+3/TB", "-filter:v:1", "setpts=PTS+1/TB",
+        "-fps_mode", "passthrough", "-c:v", "libx264", "-g", "25",
+        "-disposition:v:0", "default", "-disposition:v:1", "0", path)
+    xml = tmp_path/"chapters.xml"
+    marks = tuple(Chapter(i+1, ns, f"区間{i}") for i, ns in enumerate(
+        (500*MS, 2*SECOND, 3*SECOND, 4123456789, 5*SECOND, 7*SECOND, 7500*MS)))
+    xml.write_bytes(xml_format.serialize(b"", marks))
+    run(Path(TOOLS)/"mkvpropedit.exe", path, "--chapters", xml)
+    before = packets(path)
+    w, warnings = player
+    ch, ctrl = w.chapters, w.channels
+
+    def ready():
+        qtbot.waitUntil(lambda: ch.snapshot is not None or "読み取り専用" in ch.panel.status.text(), timeout=15000)
+        assert ch.snapshot, ch.panel.status.text()
+        qtbot.waitUntil(lambda: ctrl.available() and ch.backend.settled_position() is not None)
+
+    def save():
+        ch.save()
+        assert ch.session
+        qtbot.waitUntil(lambda: ch.session is None, timeout=35000)
+        assert not warnings and not ch.model.dirty, warnings
+        assert packets(path) == before
+
+    w._load_file(str(path), autoplay=False)
+    ready()
+    timeline = ch.snapshot.timeline
+    assert (timeline.origin_ns, timeline.container_ns, timeline.reference_ns, timeline.duration_ns) == (
+        SECOND, 8*SECOND, 3*SECOND, 4*SECOND)
+    assert ch.snapshot.outside == marks[:2]+marks[-2:]
+    assert [c.start_ns for c in ch.model.items] == [0, 1123456789, 2*SECOND]
+    dialog = ChapterDialog(ch.model.items[1], w)
+    dialog.name.setText("名前を変更")
+    assert ch._put(1, dialog) and ch.model.items[1].start_ns == 1123456789
+    ch.panel.listing.setCurrentRow(2)
+    ch.remove()
+    w._controller.seek_absolute(1.6)
+    qtbot.waitUntil(lambda: (ch.backend.settled_position() or 0) > 0)
+    actual = ch.backend.settled_position()
+    print("reference seek (s)", repr(actual), ch.backend._mpv._player.time_pos)
+    assert round(actual*SECOND) == 1600*MS
+    ch.panel.listing.setCurrentRow(0)
+    ch.move()
+    assert ch.model.items[-1].uid == marks[2].uid
+    save()
+    expected = marks[:2]+(replace(marks[3], title="名前を変更"), replace(marks[2], start_ns=4600*MS))+marks[-2:]
+    assert xml_format.parse(ch.snapshot.xml) == expected
+    assert ch.backend.settled_position() == pytest.approx(1.6, abs=.001)
+    # Switching the physical reference must not shift the stored chapter times.
+    old = ctrl.plan
+    other = old.choices("video")[1]
+    ctrl.change(replace(old, reference=other, display=other))
+    qtbot.waitUntil(lambda: ctrl.plan.reference == other)
+    ready()
+    assert ch.snapshot.outside == marks[:1]
+    assert [c.start_ns for c in ch.model.items] == [c.start_ns-SECOND for c in expected[1:]]
+    assert xml_format.parse(ch.snapshot.xml) == expected
+    ctrl.change(old)
+    qtbot.waitUntil(lambda: ctrl.plan == old)
+    ready()
+    ch.clear()
+    assert not ch.model.items
+    save()
+    assert xml_format.parse(ch.snapshot.xml) == marks[:2]+marks[-2:]
+    w._load_file(str(path), autoplay=False)
+    ready()
+    assert not ch.model.items and ch.snapshot.outside == marks[:2]+marks[-2:]

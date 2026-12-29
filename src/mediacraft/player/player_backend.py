@@ -18,6 +18,9 @@ class PlayerBackend(ABC):
         """None while loading, empty for backends without chapters."""
         return []
 
+    def chapter_context(self, plan):
+        raise BackendError("基準映像の時刻を取得できません。")
+
     def current_chapter(self) -> int | None:
         return None
 

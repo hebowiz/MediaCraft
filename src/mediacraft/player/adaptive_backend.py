@@ -78,6 +78,9 @@ class AdaptiveBackend(PlayerBackend):
     def chapters(self) -> list[dict] | None:
         return self._active.chapters()
 
+    def chapter_context(self, plan):
+        return self._active.chapter_context(plan)
+
     def current_chapter(self) -> int | None:
         return self._active.current_chapter()
 

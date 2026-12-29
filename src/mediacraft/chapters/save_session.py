@@ -46,8 +46,14 @@ class SaveSession(QObject):
         self.chapters.worker(lambda: service.prepare(self.source, self.items, root), self._prepared)
 
     def validate_source(self):
-        if (self.player.current_file != self.source.path or not self.backend.zero_origin()
+        plan = self.window.channels.plan
+        if (self.player.current_file != self.source.path
                 or round(self.backend.duration() * SECOND) != self.source.duration):
+            raise ValueError("保存対象の再生情報が一致しません。")
+        if self.source.timeline:
+            if not plan or self.backend.chapter_context(plan)[0] != self.source.timeline:
+                raise ValueError("保存対象の基準映像が変わりました。")
+        elif (plan and plan.reference) or not self.backend.zero_origin():
             raise ValueError("保存対象の再生情報が一致しません。")
 
     def commit(self):
@@ -145,6 +151,7 @@ class SaveSession(QObject):
         ctrl = self.window.channels
         if isinstance(result, service.Saved):
             self.chapters.snapshot = result.snapshot
+            self.player.package_identity = result.snapshot.identity
             self.chapters.model.saved = self.items
             if ctrl.package and ctrl.package.identity == self.source.identity:
                 ctrl.package = replace(ctrl.package, identity=result.snapshot.identity)

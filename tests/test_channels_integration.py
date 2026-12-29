@@ -139,7 +139,9 @@ def test_channels(player, qtbot, tmp_path):
     wait = qtbot.waitUntil
     wait(lambda: ctrl.plan is not None and bool(chapters.model.items))
     assert backend.duration() == 6
-    assert not chapters.snapshot
+    wait(lambda: chapters.snapshot is not None or "読み取り専用" in chapters.panel.status.text())
+    assert chapters.snapshot, chapters.panel.status.text()
+    assert chapters.snapshot.timeline.container_ns == 7_000_000_000
     ctrl.action.trigger()
     dialog = ctrl.dialog
     dialog.display.setCurrentIndex(1)
@@ -262,7 +264,7 @@ def test_channels(player, qtbot, tmp_path):
     wait(lambda: not native.lavfi_complex and not ctrl.busy)
     assert native.vid == 1 and native.aid == 2
 
-    # Exercise save/reload only on a synthetic file whose container matches the reference.
+    # Also exercise the original matched-duration case.
     matched = tmp_path / "matched.mkv"
     run("ffmpeg", "-v", "error", "-i", movie, "-map", "0", "-map_chapters", "-1", "-t", "6", "-c", "copy", matched)
     window._load_file(str(matched), autoplay=False)

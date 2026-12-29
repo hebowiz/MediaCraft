@@ -779,3 +779,24 @@ def test_video_save(main_player, qtbot, tmp_path, monkeypatch):
     assert [x.processId() for x in (a,b)] == pids
     assert [x.window_state for x in (a,b)] == states
     assert all(abs(player.backend.position()-x.snapshot["position"]) < .04 for x in (a, b))
+
+def test_shifted_reference_chapter_save(main_player, qtbot, tmp_path):
+    from mediacraft.chapters import xml_format
+    from mediacraft.chapters.model import MS
+    w = main_player
+    video, _ = load(qtbot, w, sample(tmp_path, multi=True))
+    qtbot.waitUntil(lambda: w.chapters.snapshot is not None)
+    assert w.chapters.snapshot.timeline.reference_ns == 400 * MS
+    workers = open_video_windows(qtbot, w, video[1], video[2])
+    pids = [x.processId() for x in workers]
+    w._controller.seek_absolute(2)
+    wait(qtbot, workers, lambda s: abs((s["position"] or 0)-2) < .001)
+    w.chapters.add()
+    w.chapters.save()
+    assert w.chapters.session
+    qtbot.waitUntil(lambda: not w.chapters.session, timeout=35000)
+    assert not w.chapters.model.dirty
+    physical = xml_format.parse(w.chapters.snapshot.xml)
+    assert [c.start_ns for c in physical] == [400*MS, 2400*MS]
+    wait(qtbot, workers, lambda s: s["playbackState"] == "paused" and abs(s["position"]-2) < .001)
+    assert [x.processId() for x in workers] == pids

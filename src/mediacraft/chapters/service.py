@@ -1,7 +1,7 @@
 """MKV inspection and editing. Run on the chapter worker, never on the GUI thread."""
 
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 import json
@@ -15,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory, mkdtemp
 
 from mediacraft.chapters import xml_format
-from mediacraft.chapters.model import Chapter, ChapterModel, SECOND
+from mediacraft.chapters.model import Chapter, ChapterModel, ChapterTimeline, SECOND
 from mediacraft.media.av_loader import load_av
 
 
@@ -33,6 +33,12 @@ class Snapshot:
     items: tuple[Chapter, ...]
     duration: int
     tools: Tools
+    timeline: ChapterTimeline | None = None
+    outside: tuple[Chapter, ...] = ()
+
+    def physical(self, items):
+        ChapterModel.validate(items, self.duration)
+        return self.timeline.combine(items, self.outside) if self.timeline else items
 
 
 def _run(*args, timeout=30):
@@ -193,32 +199,48 @@ def extract(path: Path, tools: Tools, length: int) -> bytes:
         return chapters.read_bytes() if chapters.exists() else b""
 
 
-def _verify_timeline(path: Path, duration: int):
-    # In low-fps MKVs FFmpeg's default analysis window can end before
-    # it reports an origin. Never infer zero or retry a known nonzero origin.
+def _verify_timeline(path: Path, duration: int, timeline: ChapterTimeline | None = None):
+    # Compare like clocks. Segment duration and demuxer origin are independent
+    # of the presentation interval already measured by channels.probe().
+    total = timeline.container_ns if timeline else duration
+    origin = timeline.origin_ns if timeline else 0
+    if timeline and (duration != timeline.duration_ns or duration <= 0 or total <= 0
+                     or timeline.reference_ns < max(0, origin)
+                     or timeline.reference_ns + duration > total + SECOND // 10):
+        raise ValueError("基準映像の再生範囲を確認できません。")
+    # Low-fps MKVs can require a longer initial analysis to identify the origin.
     for options in (None, {"analyzeduration": "30000000"}):
         with load_av().open(str(path), options=options) as container:
-            if not container.duration or abs(container.duration * 1000 - duration) > SECOND // 10:
+            if not container.duration or abs(container.duration * 1000 - total) > SECOND // 10:
                 break
-            if container.start_time == 0:
-                return
-            if container.start_time is not None:
+            if container.start_time is None:
+                continue
+            if container.start_time * 1000 != origin:
                 break
+            if timeline:
+                i = timeline.reference_index
+                if not 0 <= i < len(container.streams) or container.streams[i].type != "video":
+                    raise ValueError("基準映像のトラックを確認できません。")
+            return
     raise ValueError("MKVの時刻原点または総時間を確認できません。")
 
 
-def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int) -> Snapshot:
+def inspect(path: Path, directory: str, starts: tuple[int, ...], duration: int,
+            timeline: ChapterTimeline | None = None) -> Snapshot:
     tools = detect(directory)
     before = identity(path)
     xml = extract(path, tools, before[2])
-    items = xml_format.parse(xml)
-    ChapterModel.validate(items, duration)
-    if len(items) != len(starts) or any(abs(a.start_ns - b) > 1000 for a, b in zip(items, starts)):
+    physical = xml_format.parse(xml)
+    _verify_timeline(path, duration, timeline)
+    ChapterModel.validate(physical, timeline.container_ns if timeline else duration)
+    # Compare the entire chapter list, including entries outside the reference.
+    if len(physical) != len(starts) or any(abs(a.start_ns - b) > 1000 for a, b in zip(physical, starts)):
         raise ValueError("mpvとMKVのチャプター数または時刻が一致しません。")
-    _verify_timeline(path, duration)
+    items, outside = timeline.split(physical) if timeline else (physical, ())
+    ChapterModel.validate(items, duration)
     if identity(path) != before:
         raise ValueError("読み込み中にファイルが変化しました。")
-    return Snapshot(path, before, xml, items, duration, tools)
+    return Snapshot(path, before, xml, items, duration, tools, timeline, outside)
 
 
 @dataclass(frozen=True)
@@ -246,6 +268,8 @@ def _unchanged(source: Snapshot):
 
 def _recheck(source: Snapshot):
     _unchanged(source)
+    if source.timeline and source.physical(source.items) != xml_format.parse(source.xml):
+        raise ValueError("基準映像内外のチャプターが元のXMLと一致しません。")
     if extract(source.path, source.tools, source.identity[2]) != source.xml:
         raise ValueError("元のチャプターが変更されています。")
     _unchanged(source)
@@ -261,7 +285,7 @@ def _store(path: Path, data: bytes):
 def _metadata(source, items):
     info = {
         "path": str(source.path), "identity": source.identity,
-        "original_empty": not source.xml, "delete_all": not items,
+        "original_empty": not source.xml, "delete_all": not items and not source.outside,
         "editor": str(source.tools.edit), "extractor": str(source.tools.extract),
     }
     return json.dumps(info, ensure_ascii=False, indent=2).encode()
@@ -270,10 +294,10 @@ def _metadata(source, items):
 def prepare(source: Snapshot, items: tuple[Chapter, ...], root: Path) -> Prepared:
     if source.items == items:
         raise ValueError("変更がありません。")
-    ChapterModel.validate(items, source.duration)
+    physical = source.physical(items)
     _recheck(source)
-    edited = xml_format.serialize(source.xml, items)
-    if xml_format.parse(edited) != items:
+    edited = xml_format.serialize(source.xml, physical)
+    if xml_format.parse(edited) != physical:
         raise ValueError("保存用XMLを検証できません。")
     root.mkdir(parents=True, exist_ok=True)
     backup = Path(mkdtemp(prefix=datetime.now().strftime("%Y%m%d-%H%M%S-"), dir=root))
@@ -303,6 +327,8 @@ def commit(plan: Prepared) -> Saved:
     source = plan.source
     path = source.path
     _recheck(source)
+    if source.physical(plan.items) != xml_format.parse(plan.xml):
+        raise ValueError("保存用のチャプターとXMLが一致しません。")
     original = plan.backup / ("original.xml" if source.xml else "original.empty")
     target = plan.backup / ("edited.xml" if plan.xml else "edited.empty")
     if ((plan.backup / "media.json").read_bytes() != _metadata(source, plan.items)
@@ -331,7 +357,7 @@ def commit(plan: Prepared) -> Saved:
         if proc.returncode not in (0, 1):
             raise ValueError(f"mkvpropedit 終了コード {proc.returncode}")
         reason = (err + out).decode("utf8", "replace")[:500] if proc.returncode else ""
-        return Saved(Snapshot(path, after, xml, plan.items, source.duration, source.tools),
+        return Saved(replace(source, identity=after, xml=xml, items=plan.items),
                      reason or ("mkvpropedit 終了コード 1" if proc.returncode else ""))
     except Exception as exc:
         if proc.poll() is None:

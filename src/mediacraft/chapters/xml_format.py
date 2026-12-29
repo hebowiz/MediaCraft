@@ -92,8 +92,9 @@ def serialize(original: bytes, items: tuple[Chapter, ...]) -> bytes:
     if not items:
         return b""
     atoms = {}
+    previous = {}
     if original:
-        parse(original)
+        previous = {c.uid: c for c in parse(original)}
         root, edition = _edition(original)
         for atom in edition.findall("ChapterAtom"):
             atoms[_uid(atom, "ChapterUID")] = atom
@@ -104,6 +105,9 @@ def serialize(original: bytes, items: tuple[Chapter, ...]) -> bytes:
         ET.SubElement(edition, "EditionUID").text = str(new_uid({i.uid for i in items}))
     for item in items:
         atom = atoms.get(item.uid)
+        if atom is not None and previous[item.uid] == item:
+            edition.append(atom)
+            continue
         if atom is None:
             atom = ET.Element("ChapterAtom")
             ET.SubElement(atom, "ChapterUID").text = str(item.uid)

@@ -65,6 +65,8 @@ class ChapterController(QObject):
             callback(result)
 
     def render(self, message: str = "", row: int = -1):
+        if not message and self.snapshot and self.snapshot.outside:
+            message = f"基準映像の範囲外の{len(self.snapshot.outside)}件は保存時も保持します。"
         self.panel.display(self.model.items, message or ("" if self.model.items else "チャプターなし"))
         editable = self.snapshot is not None and not self.unknown and not self.session
         self.panel.set_actions(editable, self.model.dirty)
@@ -99,14 +101,25 @@ class ChapterController(QObject):
                 self.render("読み取り専用：コンポーザーで編集してください。")
             elif path.suffix.lower() != ".mkv":
                 self.render("読み取り専用" if items else "チャプターなし")
-            elif (self.window.channels.failed or not self.backend.zero_origin() or duration <= 0
-                  or (self.window.channels.plan and self.window.channels.plan.offset)):
+            elif self.window.channels.failed or duration <= 0:
                 self.render("読み取り専用：時刻原点または総時間が未確定です。")
             else:
+                plan = self.window.channels.plan
+                timeline = None
+                if plan and plan.reference:
+                    try:
+                        timeline, starts = self.backend.chapter_context(plan)
+                    except BackendError as exc:
+                        self.render(f"読み取り専用：{exc}")
+                        return
+                elif self.backend.zero_origin():
+                    starts = tuple(c.start_ns for c in items)
+                else:
+                    self.render("読み取り専用：時刻原点または総時間が未確定です。")
+                    return
                 self.render("MKVを確認中…")
                 directory = self.window._settings.mkvtoolnix_directory()
-                starts = tuple(c.start_ns for c in items)
-                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND)),
+                self.worker(lambda: service.inspect(path, directory, starts, round(duration * SECOND), timeline),
                             self.inspected)
         if self.model.items:
             self.panel.highlight(self.current(round(seconds * SECOND)))
@@ -115,9 +128,15 @@ class ChapterController(QObject):
         if isinstance(result, Exception):
             self.render(f"読み取り専用：{str(result)[:160]}")
             return
+        if result.timeline:
+            package = self.window.channels.package
+            identity = package.identity if package else getattr(self.player, "package_identity", None)
+            if identity is not None and result.identity != identity:
+                self.render("読み取り専用：再生開始後にファイルが変化しました。")
+                return
         self.snapshot = result
         row = self.panel.listing.currentRow()
-        self.model = ChapterModel(result.items)
+        self.model = ChapterModel(result.items, reserved=(c.uid for c in result.outside))
         self.render(row=row)
 
     def current(self, ns: int) -> int:
@@ -142,7 +161,7 @@ class ChapterController(QObject):
                     raise ValueError("シーク完了後に操作してください。")
                 ns = round(pos * 1000) * MS
             count = len(self.model.items)
-            index = self.model.put(ns, round(self.player.duration * SECOND), row=row,
+            index = self.model.put(ns, self.snapshot.duration, row=row,
                                    title=dialog.name.text() if dialog else None)
         except ValueError as exc:
             if dialog:
@@ -201,7 +220,8 @@ class ChapterController(QObject):
 
     def clear(self):
         if (self.snapshot and not self.session and not self.unknown
-                and self.confirm("チャプターをすべて削除しますか？")):
+                and self.confirm("基準映像内のチャプターをすべて削除しますか？" if self.snapshot.outside
+                                 else "チャプターをすべて削除しますか？")):
             self.model.items = ()
             self.render()
 
@@ -224,7 +244,7 @@ class ChapterController(QObject):
                 self.player.seek_absolute(item.start_ns / SECOND)
 
     def revert(self):
-        self.model = ChapterModel(self.model.saved)
+        self.model = ChapterModel(self.model.saved, reserved=self.model.reserved)
         if self.unknown:
             self.render("再読み込み中…")
             self.window._load_file(str(self.path), autoplay=False)
@@ -253,7 +273,7 @@ class ChapterController(QObject):
         if choice == buttons.Save:
             self.save(action)
         elif choice == buttons.Discard:
-            self.model = ChapterModel(self.model.saved)
+            self.model = ChapterModel(self.model.saved, reserved=self.model.reserved)
             self.render()
             return True
         return False

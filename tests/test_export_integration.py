@@ -139,7 +139,9 @@ def test_standalone_player(player, qtbot, tmp_path):
     assert [t.start for t in plan.choices("audio")] == [400*MS] + [10400*MS]*3
     assert [t.start for t in plan.choices("video")] == [400*MS, 0, 10400*MS]
     assert [c.start_ns for c in chapters.model.items] == [0, 2*SECOND]
-    assert not chapters.snapshot
+    wait(lambda: chapters.snapshot is not None or "読み取り専用" in chapters.panel.status.text())
+    assert chapters.snapshot, chapters.panel.status.text()
+    assert chapters.snapshot.timeline.reference_ns == 400*MS
     assert chapters.jump(1) == 2
     at(2)
     assert native.time_pos == pytest.approx(2.4, abs=.01)
@@ -162,6 +164,17 @@ def test_standalone_player(player, qtbot, tmp_path):
     assert ctrl.plan.inset and ctrl.plan.reference == plan.reference
     assert "[vo]" in native.lavfi_complex and "[ao]" in native.lavfi_complex
     assert "0.50000000" in native.lavfi_complex
+    graph = native.lavfi_complex
+    chapters.add()
+    assert chapters.model.dirty and chapters.model.items[-1].start_ns == 11*SECOND
+    chapters.save()
+    assert chapters.session
+    qtbot.waitUntil(lambda: chapters.session is None, timeout=35000)
+    assert not warnings and not chapters.model.dirty, warnings
+    assert ctrl.plan.reference == plan.reference and native.lavfi_complex == graph
+    at(11)
+    assert [row["time"] for row in native.chapter_list] == pytest.approx([.4, 2.4, 11.4])
+    assert [c.start_ns for c in chapters.snapshot.items] == [0, 2*SECOND, 11*SECOND]
     w.toggle_fullscreen()
     wait(w.isFullScreen)
     w.leave_fullscreen()

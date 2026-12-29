@@ -304,10 +304,35 @@ class MpvBackend(PlayerBackend):
             return None
         rows = self._perform("チャプターを取得できません", lambda p: p.chapter_list or [])
         if self._plan and self._plan.reference:
-            offset = self._plan.offset
-            return [dict(row, time=row["time"] - offset) for row in rows
-                    if offset <= row["time"] < offset + self._plan.duration]
+            from mediacraft.chapters.model import SECOND
+            ref = self._plan.reference
+            result = []
+            for row in rows:
+                ns = round(row["time"] * SECOND) + self._plan.origin
+                if ref.start <= ns < ref.end:
+                    result.append(dict(row, time=(ns - ref.start) / SECOND))
+            return result
         return rows
+
+    def chapter_context(self, plan):
+        from mediacraft.chapters.model import ChapterTimeline, SECOND
+
+        ref = plan.reference
+        if (not self.ready() or self._untracked_load or not ref or not self._plan
+                or self._plan.reference != ref or self._plan.origin != plan.origin):
+            raise BackendError("基準映像の時刻が未確定です。")
+
+        def read(p):
+            origin = round(p.demuxer_start_time * SECOND)
+            if origin != plan.origin:
+                raise ValueError("再生中に時刻原点が変わりました。")
+            timeline = ChapterTimeline(origin, round(p.duration * SECOND),
+                                       ref.start, ref.end - ref.start, ref.index)
+            # mpv reports every chapter relative to demuxer-start-time.
+            starts = tuple(round(row["time"] * SECOND) + origin for row in p.chapter_list or ())
+            return timeline, starts
+
+        return self._perform("基準映像の時刻を取得できません", read)
 
     def current_chapter(self) -> int | None:
         try:
