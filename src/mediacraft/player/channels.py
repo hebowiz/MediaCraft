@@ -111,6 +111,13 @@ class Plan:
     mixer: tuple[Strip, ...] = ()
     inset: Inset | None = None
     preroll: float = 2.
+    timing: tuple[tuple[int, int], ...] = ()
+
+    def delay(self, track):
+        if not self.timing or not track:
+            return 0
+        values = dict(self.timing)
+        return values[track.index] - values[self.reference.index]
 
     def matches(self, tracks, origin):
         def signature(items):

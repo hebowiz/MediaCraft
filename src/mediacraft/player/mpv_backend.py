@@ -27,7 +27,7 @@ class MpvBackend(PlayerBackend):
         self._untracked_load = False
         self._starting_id: int | None = None
         self._loaded_id: int | None = None
-        self._plan = None
+        self._plan = self._timed = None
         self._restarts = 0
         self.seek_count = 0
         self._guard = SeekGuard()
@@ -61,6 +61,8 @@ class MpvBackend(PlayerBackend):
             raise BackendError(f"libmpvの初期化に失敗しました: {exc}") from exc
 
     def load(self, path: Path, *, autoplay: bool = True) -> None:
+        self._path = path
+        self._timed = None
         player = self._require_player()
         self._guard.reset()
         self._selected.clear()
@@ -159,16 +161,70 @@ class MpvBackend(PlayerBackend):
         info = self.package_info()
         return info and plan.matches(identify(info[0]), info[1])
 
+    def _switch_input(self, plan, timed):
+        p = self._player
+        p.pause = True
+        p.command("stop")
+        p.lavfi_complex = ""
+        p.vid = p.aid = "auto"
+        p.end = "none"
+        self._guard.reset()
+        self._selected.clear()
+        path = timed.url() if timed else str(self._path)
+        entry = p.command("loadfile", path, "replace", -1,
+                          "demuxer-seekable-cache=yes,demuxer-max-back-bytes=8388608")
+        self._requested_id = entry["playlist_entry_id"]
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if self.ready() and not p.seeking and p.time_pos is not None:
+                if timed:
+                    timed.bind(plan, p.track_list)
+                elif not self._check_tracks(plan):
+                    raise BackendError("元のトラックを確認できません。")
+                self._timed = timed
+                return
+            time.sleep(.01)
+        raise BackendError("時間補正用の映像を開けません。")
+
     def apply_channels(self, plan):
+        from mediacraft.player.timing import TimedInput
 
         p = self._require_player()
         previous = self._plan
-        if previous is None:
-            # Session ids may be reused after a chapter-save reload.
-            if not self._check_tracks(plan):
-                raise BackendError("再読み込み後のトラック構成が一致しません。")
+        if previous is None and not self._check_tracks(plan):
+            raise BackendError("再読み込み後のトラック構成が一致しません。")
+        if not plan.timing and not self._timed:
+            return self._configure(plan, previous)
+        old = self._timed
+        proposed = TimedInput(self._path, plan, old.chapters if old else p.chapter_list or [],
+                              old.duration if old else p.duration)
+        timed = proposed if any(proposed.delays.values()) else None
+        pos, paused = p.time_pos or 0, p.pause
+        original_pos = pos
+        if old and timed and old.delays == timed.delays:
+            self._configure(old.render(plan), old.render(previous))
+        else:
+            try:
+                if previous and plan.reference != previous.reference:
+                    pos -= previous.delay(plan.reference) / 1e9
+                self._switch_input(plan, timed)
+                self._configure(timed.render(plan) if timed else plan, None, pos)
+            except Exception:
+                self._switch_input(previous or plan, old)
+                if previous:
+                    self._configure(old.render(previous) if old else previous, None, original_pos)
+                    self._plan = previous
+                raise
+            finally:
+                p.pause = paused
+        self._plan = plan
+
+    def _configure(self, plan, previous, destination=None):
+        p = self._require_player()
         saved = self.tracks()
         pos, paused = p.time_pos or 0, p.pause
+        if destination is not None:
+            pos = destination
         old_graph = self._channel_graph(previous) if previous else ""
         new_graph = self._channel_graph(plan)
         if plan.reference and (plan.duration <= 0 or plan.offset < 0):
@@ -229,7 +285,7 @@ class MpvBackend(PlayerBackend):
         vid = plan.display.id if plan.display else None
         aid = plan.audio.id if plan.audio else None
         try:
-            if (previous is None and not new_graph and (not vid or saved["vid"] == vid)
+            if (destination is None and previous is None and not new_graph and (not vid or saved["vid"] == vid)
                     and (not aid or saved["aid"] == aid) and pos >= plan.offset
                     and (not plan.reference or pos < plan.offset + plan.duration)):
                 if plan.reference:
@@ -303,6 +359,8 @@ class MpvBackend(PlayerBackend):
         if not self.ready():
             return None
         rows = self._perform("チャプターを取得できません", lambda p: p.chapter_list or [])
+        if self._timed:
+            rows = self._timed.chapters
         if self._plan and self._plan.reference:
             from mediacraft.chapters.model import SECOND
             ref = self._plan.reference
@@ -323,13 +381,15 @@ class MpvBackend(PlayerBackend):
             raise BackendError("基準映像の時刻が未確定です。")
 
         def read(p):
-            origin = round(p.demuxer_start_time * SECOND)
+            origin = self._timed.origin if self._timed else round(p.demuxer_start_time * SECOND)
+            duration = self._timed.duration if self._timed else p.duration
+            rows = self._timed.chapters if self._timed else p.chapter_list or ()
             if origin != plan.origin:
                 raise ValueError("再生中に時刻原点が変わりました。")
-            timeline = ChapterTimeline(origin, round(p.duration * SECOND),
+            timeline = ChapterTimeline(origin, round(duration * SECOND),
                                        ref.start, ref.end - ref.start, ref.index)
             # mpv reports every chapter relative to demuxer-start-time.
-            starts = tuple(round(row["time"] * SECOND) + origin for row in p.chapter_list or ())
+            starts = tuple(round(row["time"] * SECOND) + origin for row in rows)
             return timeline, starts
 
         return self._perform("基準映像の時刻を取得できません", read)

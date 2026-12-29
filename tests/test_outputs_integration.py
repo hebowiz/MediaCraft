@@ -800,3 +800,21 @@ def test_shifted_reference_chapter_save(main_player, qtbot, tmp_path):
     assert [c.start_ns for c in physical] == [400*MS, 2400*MS]
     wait(qtbot, workers, lambda s: s["playbackState"] == "paused" and abs(s["position"]-2) < .001)
     assert [x.processId() for x in workers] == pids
+
+
+def test_video_correction(window, qtbot, tmp_path):
+    from dataclasses import replace
+
+    video, _ = load(qtbot, window, sample(tmp_path, multi=True))
+    ctrl = window.channels
+    timing = tuple((t.index, {2: 600000000, 3: -400000000}.get(t.id, 0)
+                    if t.kind == "video" else 0) for t in ctrl.plan.tracks if t.selectable)
+    ctrl.change(replace(ctrl.plan, timing=timing))
+    qtbot.waitUntil(lambda: ctrl.available(), timeout=15000)
+    assert ctrl.plan.timing == timing, window.statusBar().currentMessage()
+    workers = [window.outputs.add(uid, Route("video", uid)) for uid in video[1:]]
+    wait(qtbot, workers, lambda s: s["playbackState"] == "outside")
+    assert [w.snapshot["bounds"][0] for w in workers] == pytest.approx([.2, .4])
+    window._controller.seek_absolute(2)
+    wait(qtbot, workers, lambda s: abs((s["position"] or 0)-2) < .001)
+    assert [w.snapshot["referenceNs"] for w in workers] == [-200000000, 800000000]

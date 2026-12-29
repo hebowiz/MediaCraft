@@ -132,6 +132,10 @@ class Engine:
         if attachments.stamp(path) != self.package.identity:
             raise ValueError("File changed while opening")
         self.reference = resolve(self.package, self.plan, "video", data["referenceUid"]).start
+        # The worker decodes physical PTS. Invert the correction exactly once
+        # for bounds, seek, position and video frame verification.
+        if self.kind == "video":
+            self.reference -= data.get("delayNs", 0)
         self.path = path
         self.select(data)
 

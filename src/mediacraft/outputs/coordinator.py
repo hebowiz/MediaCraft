@@ -143,7 +143,9 @@ class PlaybackCoordinator(QObject):
             if not w.snapshot or w.closing or w.queue or w.pending:
                 continue
             route = w.route
-            if w.source != (player.current_file, reference, route.device):
+            delay = plan.delay(c.video_uids.get(route.uid)) if route.kind == "video" else 0
+            source = player.current_file, reference, route.device, delay
+            if w.source != source:
                 if not w.snapshot["released"]:
                     w.release()
                     continue
@@ -152,13 +154,13 @@ class PlaybackCoordinator(QObject):
                 if route.uid not in c.package.tracks:
                     w.fail("出力先のトラックが見つかりません。")
                     continue
-                w.source = player.current_file, reference, route.device
+                w.source = source
                 if route.kind == "audio":
                     w.submit("set_output_device", device=route.device)
                     w.submit("set_volume", volume=route.volume)
                     w.submit("set_mute", mute=route.mute)
                 w.submit("load", path=str(player.current_file), identity=c.package.identity,
-                         referenceUid=reference, trackUid=route.uid, mix=route.mix,
+                         referenceUid=reference, delayNs=delay, trackUid=route.uid, mix=route.mix,
                          slot=w.slot, screen=c.window.screen().name())
                 w.last = None
                 w.mix = route.mix

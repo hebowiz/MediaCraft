@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from mediacraft.chapters.model import SECOND, MS
 from mediacraft.player import configuration
 from mediacraft.player.channels import Plan, identify
+from mediacraft.player.timing import segment as input_segment
 
 
 def input_start(project, clip):
@@ -24,8 +25,7 @@ def segment(project, clip):
     path = str(project.source(clip.source_id).path)
     start = input_start(project, clip)
     length = project.duration if clip.clip_id == project.main else max(clip.end, project.duration) + SECOND
-    return (f"!track_meta,title=mc{clip.clip_id};!no_chapters;"
-            f"%{len(path.encode('utf8'))}%{path},{start/SECOND:.9f},{length/SECOND:.9f}")
+    return input_segment(path, "mc"+clip.clip_id, start, length)
 
 
 def timeline(project, keys):

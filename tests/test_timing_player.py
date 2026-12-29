@@ -1,0 +1,49 @@
+"""Opt-in libmpv tests on synthetic time-coded Matroska video."""
+from dataclasses import replace
+
+import pytest
+
+from mediacraft.chapters.model import MS, SECOND
+from test_chapter_integration import player, pytestmark
+from test_composer_direct import cameras
+from test_export_integration import export
+
+
+def test_timed_input(player, qtbot, tmp_path):
+    window, warnings = player
+    ctrl = window.channels
+    b = ctrl.backend
+    wait = lambda fn: qtbot.waitUntil(fn, timeout=18000)
+    project = cameras(tmp_path).edit_chapter(SECOND)
+    path = export(project, tmp_path / "timed.mkv").path
+    window._load_file(str(path), autoplay=False)
+    wait(lambda: bool(window.chapters.snapshot and ctrl.available()))
+    orig = ctrl.plan
+    ctx = b.chapter_context(orig)
+    def pixels(target):
+        b.seek_absolute(target)
+        wait(lambda: b.settled_position() == pytest.approx(target, abs=.000001))
+        image = b._mpv._player.command("screenshot-raw", "video")
+        return [image["data"][30*image["stride"]+4*x] for x in (30, 220)]
+
+    baseline = {n: pixels(n/10) for n in (6, 10, 14, 16, 20, 24, 36, 40, 44)}
+    assert len({x for x, y in baseline.values()}) == len(baseline)
+    for ms in (400, -400):
+        plan = replace(orig, timing=tuple((t.index, (0 if t.id == 1 else ms)*MS)
+                                        for t in orig.tracks if t.selectable))
+        ctrl.change(plan)
+        wait(lambda: ctrl.available())
+        assert ctrl.plan == plan, window.statusBar().currentMessage()
+        assert b.chapter_context(plan) == ctx
+        assert plan.inset and plan.mixer
+        for target in (2, 4, 1):
+            values = pixels(target)
+            print("offset / target / luma", ms, target, values)
+            assert values == [baseline[target*10-ms//100][0], baseline[target*10][1]]
+        b.frame_step(1)
+        wait(lambda: b.settled_position() == pytest.approx(1.04))
+        b.frame_step(-1)
+        wait(lambda: b.settled_position() == pytest.approx(1))
+    ctrl.change(orig)
+    wait(lambda: ctrl.available())
+    assert ctrl.plan == orig and not warnings
